@@ -326,11 +326,21 @@ ol.steps,ul.steps{padding-left:36px;display:flex;flex-direction:column;gap:8px;f
 .paste-box textarea{width:100%;font-family:inherit}
 .crit-box{margin-top:14px;border:1px solid var(--border);border-radius:var(--r-md);padding:10px 12px;background:var(--bg)}
 .crit-toggle{display:flex;justify-content:space-between;gap:10px;width:100%;text-align:left;font-size:13px;flex-wrap:wrap}
-/* land portal map */
+/* listing photos */
 .dr-map{background:var(--surface);border-bottom:1px solid var(--border)}
-.dr-map iframe{display:block;width:100%;height:360px;border:0;background:#0e2f33}
+.ph-strip{display:flex;gap:6px;overflow-x:auto;padding:10px 20px;scroll-snap-type:x mandatory;background:var(--bg)}
+.ph-strip button{flex:0 0 auto;padding:0;border:0;background:none;cursor:zoom-in;scroll-snap-align:start;border-radius:var(--r-sm);overflow:hidden}
+.ph-strip img{display:block;height:200px;width:auto;max-width:320px;object-fit:cover;background:var(--surface-2)}
+.ph-strip button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ph-empty{padding:14px 20px}
 .map-foot{padding:8px 20px;justify-content:space-between}
-@media (max-width:640px){.dr-map iframe{height:280px}.def{grid-template-columns:1fr}}
+.lightbox{position:fixed;inset:0;z-index:80;background:rgba(10,10,10,.9);display:flex;align-items:center;justify-content:center}
+.lightbox img{max-width:92vw;max-height:84vh;object-fit:contain}
+.lightbox .lb-btn{position:absolute;top:50%;transform:translateY(-50%);background:rgba(255,255,255,.15);color:#fff;border:0;font-size:32px;width:48px;height:64px;border-radius:8px;cursor:pointer}
+.lightbox .lb-prev{left:16px}.lightbox .lb-next{right:16px}
+.lightbox .lb-close{position:absolute;top:12px;right:16px;background:none;border:0;color:#fff;font-size:34px;cursor:pointer}
+.lightbox .lb-count{position:absolute;bottom:14px;left:0;right:0;text-align:center;color:#ddd;font-size:13px}
+@media (max-width:640px){.ph-strip img{height:150px}.def{grid-template-columns:1fr}}
 
 .board{grid-template-columns:repeat(8,minmax(160px,1fr))!important}
 .col.drop{outline:2px dashed var(--accent);outline-offset:-2px;background:var(--accent-soft)}
@@ -705,6 +715,10 @@ input[type=file]{font-size:12.5px;max-width:100%}
       var parts = drawerParts(d, r);
       oldDr.replaceChild(parts.head, oldDr.querySelector(".dr-head"));
       oldDr.replaceChild(parts.body, oldDr.querySelector(".dr-body"));
+      var oldPh = oldDr.querySelector(".dr-map"), stripEl = oldPh && oldPh.querySelector(".ph-strip"), phLeft = stripEl ? stripEl.scrollLeft : 0;
+      if (oldPh) { var newPh = photoStrip(d); oldDr.replaceChild(newPh, oldPh); var ns = newPh.querySelector(".ph-strip"); if (ns) ns.scrollLeft = phLeft; }
+      var oldLb = slot.querySelector(".lightbox"); if (oldLb) oldLb.remove();
+      add(slot.firstChild, photoBox());
       oldDr.scrollTop = drTop;
     } else if (d) {
       slot.textContent = "";
@@ -1498,6 +1512,19 @@ input[type=file]{font-size:12.5px;max-width:100%}
     importFile(d, file, e.data.meta || {}).then(function (r) { reply({ ok: true, skipped: !!r.skipped, path: r.path }); render(); })
       .catch(function (err) { reply({ ok: false, error: (err && (err.message || err.code)) || "error" }); });
   });
+  // Photos hand-off: Claude opens this page from a Zillow or Redfin tab and posts {type:"sf-photos", id, dealId, photos[], from}.
+  // Only image URLs on the Zillow/Redfin photo hosts are kept, and only deal.photos/photosFrom/photosAt are written.
+  var PHOTO_ORIGINS = { "https://www.zillow.com": 1, "https://www.redfin.com": 1 };
+  window.addEventListener("message", function (e) {
+    if (!PHOTO_ORIGINS[e.origin] || !e.data || e.data.type !== "sf-photos") return;
+    var reply = function (x) { try { e.source.postMessage(Object.assign({ type: "sf-photos-done", id: e.data.id }, x), e.origin); } catch (err) {} };
+    var d = dealById(e.data.dealId), list = Array.isArray(e.data.photos) ? e.data.photos : [];
+    var ph = []; list.forEach(function (u) { if (typeof u === "string" && PHOTO_RE.test(u) && ph.indexOf(u) < 0 && ph.length < 40) ph.push(u); });
+    if (!d || d._orphan || !S.db) { reply({ ok: false, error: "unknown deal" }); return; }
+    if (!ph.length) { reply({ ok: false, error: "no valid photos" }); return; }
+    S.db.doc("deals/" + d.id).update({ photos: ph, photosFrom: e.data.from === "Redfin" ? "Redfin" : "Zillow", photosAt: new Date().toISOString() })
+      .then(function () { reply({ ok: true, n: ph.length }); }).catch(function (err) { reply({ ok: false, error: (err && (err.message || err.code)) || "error" }); });
+  });
   function openFile(f, key) {
     var store = storage(); if (!store) return;
     var w = window.open("", "_blank");
@@ -1520,19 +1547,37 @@ input[type=file]{font-size:12.5px;max-width:100%}
     var parts = drawerParts(d, r), close = function () { go(r.id); };
     return h("div", null,
       h("div", { className: "scrim", onclick: close }),
-      h("aside", { className: "drawer", id: "drawer", role: "dialog", "aria-modal": "true", "aria-labelledby": "drawer-title" }, parts.head, lpMap(d), parts.body));
+      h("aside", { className: "drawer", id: "drawer", role: "dialog", "aria-modal": "true", "aria-labelledby": "drawer-title" }, parts.head, photoStrip(d), parts.body), photoBox());
   }
-  function lpMap(d) {
-    var url = d.links && d.links.landportal;
-    if (!url) return h("div", { className: "dr-map" }, h("div", { className: "map-foot row" }, h("span", { className: "small muted", text: "No Land Portal link for this property yet." })));
-    var pin = d.lpMatch && d.lpMatch !== "Matched";
-    return h("div", { className: "dr-map" },
-      h("iframe", { src: url, title: "Land Portal map of " + d.address, loading: "lazy", referrerpolicy: "no-referrer", allow: "fullscreen" }),
-      h("div", { className: "map-foot row" },
-        h("span", { className: "small muted", text: (pin ? "Map pin from the listing (Land Portal check: " + d.lpMatch + "). " : "") + "This preview can't use your login. For contours and filters, use your Land Portal window." }),
-        h("span", { className: "lp-actions" },
-          h("button", { className: "btn sm primary", type: "button", onclick: function () { openLpWindow(url); }, text: lpWindowOpen() ? "Show in Land Portal window" : "Open Land Portal window" }),
-          h("a", { className: "btn sm ghost", href: url, target: "_blank", rel: "noopener", text: "New tab ↗" }))));
+  // Listing photos (deal.photos, saved by Claude from Zillow or Redfin) for a quick look. Land Portal stays one click away.
+  var PHOTO_RE = /^https:\/\/(photos\.zillowstatic\.com|ssl\.cdn-redfin\.com)\/[A-Za-z0-9_\-.\/]+\.(jpe?g|webp|png)$/;
+  function dealPhotos(d) { return (d.photos || []).filter(function (u) { return typeof u === "string" && PHOTO_RE.test(u); }); }
+  function photoStrip(d) {
+    var ph = dealPhotos(d), url = d.links && d.links.landportal;
+    var lp = url ? h("span", { className: "lp-actions" },
+      h("button", { className: "btn sm ghost", type: "button", onclick: function () { openLpWindow(url); }, text: lpWindowOpen() ? "Show in Land Portal window" : "Land Portal window" })) : null;
+    if (!ph.length) return h("div", { className: "dr-map" }, h("div", { className: "map-foot row" },
+      h("span", { className: "small muted", text: "No listing photos saved yet. Claude adds them on the next check; until then use the Zillow or Redfin link above." }), lp));
+    var strip = h("div", { className: "ph-strip", role: "list", "aria-label": "Listing photos" });
+    ph.forEach(function (u, i) {
+      strip.appendChild(h("button", { type: "button", role: "listitem", "aria-label": "Open photo " + (i + 1) + " of " + ph.length, onclick: function () { S.photoView = { id: d.id, i: i }; render(); } },
+        h("img", { src: u, alt: "Listing photo " + (i + 1) + " of " + d.address, loading: i < 4 ? "eager" : "lazy", referrerpolicy: "no-referrer" })));
+    });
+    return h("div", { className: "dr-map" }, strip, h("div", { className: "map-foot row" },
+      h("span", { className: "small muted", text: ph.length + " photo" + (ph.length === 1 ? "" : "s") + " from " + (d.photosFrom || "the listing") + ". Click one to enlarge." }), lp));
+  }
+  function photoBox() {
+    var v = S.photoView; if (!v) return null;
+    var d = dealById(v.id), ph = d ? dealPhotos(d) : [];
+    if (!ph.length) { S.photoView = null; return null; }
+    var i = ((v.i % ph.length) + ph.length) % ph.length;
+    var step = function (n) { return function (e) { e.stopPropagation(); S.photoView = { id: v.id, i: i + n }; render(); }; };
+    return h("div", { className: "lightbox", role: "dialog", "aria-modal": "true", "aria-label": "Listing photos", onclick: function () { S.photoView = null; render(); } },
+      h("img", { src: ph[i], alt: "Listing photo " + (i + 1) + " of " + ph.length, referrerpolicy: "no-referrer", onclick: function (e) { e.stopPropagation(); } }),
+      ph.length > 1 ? h("button", { className: "lb-btn lb-prev", type: "button", "aria-label": "Previous photo", onclick: step(-1), text: "‹" }) : null,
+      ph.length > 1 ? h("button", { className: "lb-btn lb-next", type: "button", "aria-label": "Next photo", onclick: step(1), text: "›" }) : null,
+      h("button", { className: "lb-close", type: "button", "aria-label": "Close photos", onclick: function (e) { e.stopPropagation(); S.photoView = null; render(); }, text: "×" }),
+      h("div", { className: "lb-count", text: (i + 1) + " / " + ph.length }));
   }
   function lpWindowOpen() { try { return !!(S.lpWin && !S.lpWin.closed); } catch (e) { return false; } }
   function openLpWindow(url) {
@@ -2230,14 +2275,21 @@ input[type=file]{font-size:12.5px;max-width:100%}
   // ---------- boot ----------
   S.route = parseRoute();
   window.addEventListener("hashchange", function () { var prev = S.route.search, prevPage = S.route.page; S.route = parseRoute(); if (prev !== S.route.search || prevPage !== S.route.page) { S.q = ""; window.scrollTo(0, 0); } render(); });
-  document.addEventListener("keydown", function (e) { if (e.key === "Escape" && S.route.deal) go(S.route.search); });
+  document.addEventListener("keydown", function (e) {
+    if (S.photoView) {
+      if (e.key === "Escape") { S.photoView = null; render(); }
+      else if (e.key === "ArrowRight" || e.key === "ArrowLeft") { S.photoView = { id: S.photoView.id, i: S.photoView.i + (e.key === "ArrowRight" ? 1 : -1) }; render(); }
+      return;
+    }
+    if (e.key === "Escape" && S.route.deal) go(S.route.search);
+  });
   render();
   if (!window.claude || typeof window.claude.use !== "function") { S.dbState = "none"; render(); return; }
   var timer = null;
   var loaded = { runs: 0, deals: 0, outreach: 0 };
   function markLoaded(k, snap) {
     if (!snap.metadata.fromCache) loaded[k] = 1;
-    if (loaded.runs && loaded.deals && loaded.outreach) { clearTimeout(timer); if (!S.toldOpener && window.opener) { S.toldOpener = true; try { window.opener.postMessage({ type: "sf-ready" }, "https://mail.google.com"); } catch (e) {} } }
+    if (loaded.runs && loaded.deals && loaded.outreach) { clearTimeout(timer); if (!S.toldOpener && window.opener) { S.toldOpener = true; ["https://mail.google.com", "https://www.zillow.com", "https://www.redfin.com"].forEach(function (o) { try { window.opener.postMessage({ type: "sf-ready" }, o); } catch (e) {} }); } }
     if (S.dbState === "loading") S.dbState = "ready";
   }
   function docs(snap) { return snap.docs.map(function (d) { var x = Object.assign({}, d.data()); x.id = d.id; return x; }); }
