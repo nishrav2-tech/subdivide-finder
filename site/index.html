@@ -322,6 +322,8 @@ ol.steps,ul.steps{padding-left:36px;display:flex;flex-direction:column;gap:8px;f
 .citem.on{border-color:var(--accent);background:var(--accent-soft)}
 .citem .cn{flex:1;font-weight:500}
 .citem .cl{font-size:11px;color:var(--ink-3)}
+.paste-box{display:grid;gap:6px;margin-top:12px}
+.paste-box textarea{width:100%;font-family:inherit}
 .crit-box{margin-top:14px;border:1px solid var(--border);border-radius:var(--r-md);padding:10px 12px;background:var(--bg)}
 .crit-toggle{display:flex;justify-content:space-between;gap:10px;width:100%;text-align:left;font-size:13px;flex-wrap:wrap}
 /* land portal map */
@@ -732,13 +734,14 @@ input[type=file]{font-size:12.5px;max-width:100%}
   ];
   var CRIT_TOGGLES = [
     { k: "dropAbove75", label: "Drop listings priced above the county's 75th percentile $/ac", def: true },
-    { k: "tn5Acre", label: "Use Tennessee's 5-acre subdivision exemption when splitting", def: true },
+    { k: "stateExemption", label: "Use the state's minimum-acreage split exemption (no full plat) when splitting", def: true },
     { k: "lpRequired", label: "Every parcel must match Land Portal before it can pass the screens", def: true }
   ];
   var OUT_FIELDS = { sendCutoff: 19, noWeekends: true, followUpDays: 3 };
   function baseCriteria() { var c = {}; CRIT_FIELDS.forEach(function (f) { c[f.k] = f.def; }); CRIT_TOGGLES.forEach(function (f) { c[f.k] = f.def; }); c.notes = ""; return c; }
   function savedSettings() { return S.settings.criteria || {}; }
-  function defaultCriteria() { return Object.assign(baseCriteria(), savedSettings().criteria || {}); }
+  function legacyCrit(c) { c = Object.assign({}, c || {}); if (c.tn5Acre != null && c.stateExemption == null) c.stateExemption = !!c.tn5Acre; delete c.tn5Acre; return c; }
+  function defaultCriteria() { return Object.assign(baseCriteria(), legacyCrit(savedSettings().criteria)); }
   function outreachRules() { return Object.assign({}, OUT_FIELDS, savedSettings().outreach || {}); }
   function critValueText(f, v) { return (v === "" || v == null) ? "no limit" : v + (f.unit === "%" ? "%" : f.unit === "x" ? "x" : " " + f.unit); }
   function critDiff(c, base) {
@@ -852,9 +855,55 @@ input[type=file]{font-size:12.5px;max-width:100%}
       S.crm[state] = { by: by, error: r.error ? (r.error.message || "error") : null }; render();
     });
   }
+  function startState() {
+    var s = null;
+    try { s = localStorage.getItem("sf-last-state"); } catch (e) {}
+    if (!s) { var r = runsSorted()[0]; s = r && r.state; }
+    return s && STATES.indexOf(s) >= 0 ? s : CRM_STATES[0];
+  }
+  function rememberState(s) { try { localStorage.setItem("sf-last-state", s); } catch (e) {} }
+  // Mass paste: one county per line, or comma/semicolon/tab separated. Takes "Dickson", "Dickson County",
+  // "Dickson Co.", "Dickson County, TN", "Dickson TN", "St. Clair" / "Saint Clair", or a 5-digit FIPS.
+  function normCounty(x) {
+    return String(x || "").toLowerCase().replace(/\bsaint\b/g, "st").replace(/\bste\b/g, "st").replace(/[.'\u2019]/g, "")
+      .replace(/\b(county|co|parish|borough|census area|city and borough|municipality)\b/g, "").replace(/[^a-z0-9]+/g, "");
+  }
+  function pasteCounties(st, data) {
+    if (!data) return;
+    var abbr = {}; STATES.forEach(function (s) { abbr[s.toLowerCase()] = s; var d = (window.SF_COUNTIES || {})[s]; if (d && d.n) abbr[d.n.toLowerCase()] = s; });
+    var byName = {}, byFips = {};
+    data.c.forEach(function (x) { var c = { fips: data.f + x[0], name: x[1] }; byName[normCounty(x[1])] = c; byFips[c.fips] = c; });
+    function stateOf(t) { return abbr[String(t || "").trim().toLowerCase().replace(/\.$/, "")] || null; }
+    // Split into entries: lines, semicolons and tabs always; commas too, except "Name County, ST" where the part after the comma is a state.
+    var items = [];
+    String(st.paste || "").split(/[\n;\t|]+/).forEach(function (line) {
+      var segs = line.split(",").map(function (x) { return x.trim(); }).filter(Boolean);
+      if (!segs.length) return;
+      var trailing = segs.length > 1 && stateOf(segs[segs.length - 1]) ? segs.pop() : null;
+      segs.forEach(function (x) { items.push({ raw: x + (trailing ? ", " + trailing : ""), text: x, st: trailing ? stateOf(trailing) : null }); });
+    });
+    var added = 0, already = 0, miss = [], other = [];
+    items.forEach(function (it) {
+      var t = it.text.replace(/^([-*\u2022]|\d+[.)])\s*/, ""), stName = it.st, hit = null;
+      if (/^\d{5}$/.test(t)) { hit = byFips[t]; if (!hit) { other.push(it.raw); return; } }
+      else {
+        hit = byName[normCounty(t)];
+        if (!hit) { var m = t.match(/^(.*\S)\s+(\S+)$/); if (m && stateOf(m[2])) { stName = stName || stateOf(m[2]); hit = byName[normCounty(m[1])]; } }
+        if (stName && stName !== st.state) { other.push(it.raw); return; }
+      }
+      if (!hit) { miss.push(it.raw); return; }
+      if (st.picked[hit.fips]) already++; else { st.picked[hit.fips] = hit.name; added++; }
+    });
+    var msg = added + (added === 1 ? " county" : " counties") + " added";
+    if (already) msg += ", " + already + " already selected";
+    if (other.length) msg += ". In another state (switch the state and paste them again): " + other.join(", ");
+    if (miss.length) msg += ". Not found in " + data.n + ": " + miss.join(", ");
+    st.pasteMsg = { text: msg + ".", bad: !added && !already };
+    if (!miss.length && !other.length) st.paste = "";
+  }
   function newSearchForm() {
     var key = "newrun";
-    var st = S.local[key] || (S.local[key] = { state: "TN", picked: {}, label: "", filter: "", c: defaultCriteria(), showCrit: false });
+    var st = S.local[key] || (S.local[key] = { state: startState(), picked: {}, label: "", filter: "", paste: "", pasteMsg: null, c: defaultCriteria(), showCrit: false });
     var data = (window.SF_COUNTIES || {})[st.state];
     loadCrmCounties(st.state);
     var crm = S.crm[st.state] || { by: {} };
@@ -862,7 +911,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
     var nPicked = Object.keys(st.picked).length;
     var approved = counties.filter(function (c) { return c.sub; });
 
-    var stateSel = h("select", { id: "nr-state", onchange: function (e) { st.state = e.target.value; st.picked = {}; st.filter = ""; render(); } },
+    var stateSel = h("select", { id: "nr-state", onchange: function (e) { st.state = e.target.value; st.picked = {}; st.filter = ""; st.pasteMsg = null; rememberState(st.state); render(); } },
       h("optgroup", { label: "In your CRM" }, CRM_STATES.map(function (s) { return h("option", { value: s, text: ((window.SF_COUNTIES || {})[s] || {}).n || s, selected: st.state === s }); })),
       h("optgroup", { label: "Other states" }, STATES.filter(function (s) { return CRM_STATES.indexOf(s) < 0; }).map(function (s) { return h("option", { value: s, text: ((window.SF_COUNTIES || {})[s] || {}).n || s, selected: st.state === s }); })));
 
@@ -883,7 +932,13 @@ input[type=file]{font-size:12.5px;max-width:100%}
       h("div", { className: "form-grid" },
         h("label", { className: "f" }, "State", stateSel),
         h("label", { className: "f" }, "Find a county", h("input", { type: "text", id: "nr-filter", placeholder: "Type to filter", value: st.filter, oninput: function (e) { st.filter = e.target.value; render(); } })),
-        h("label", { className: "f" }, "Name (optional)", h("input", { type: "text", id: "nr-label", placeholder: "e.g. Middle TN, round 2", value: st.label, oninput: function (e) { st.label = e.target.value; } }))),
+        h("label", { className: "f" }, "Name (optional)", h("input", { type: "text", id: "nr-label", placeholder: "e.g. Foothills counties, round 2", value: st.label, oninput: function (e) { st.label = e.target.value; } }))),
+      h("div", { className: "paste-box" },
+        h("label", { className: "f" }, "Paste counties (one per line or comma separated; \"County\" and the state are optional)",
+          h("textarea", { id: "nr-paste", rows: "3", placeholder: "Wilkes\nSurry County\nAshe County, NC\n37005", value: st.paste, oninput: function (e) { st.paste = e.target.value; } })),
+        h("div", { className: "row" },
+          h("button", { className: "btn sm", type: "button", disabled: !data, onclick: function () { pasteCounties(st, data); render(); }, text: "Select pasted counties" }),
+          st.pasteMsg ? h("span", { className: "state" + (st.pasteMsg.bad ? " err" : ""), text: st.pasteMsg.text }) : null)),
       h("div", { className: "row", style: "margin:12px 0 8px" },
         h("b", { className: "small", text: nPicked + " of " + counties.length + " counties selected" }),
         approved.length ? h("button", { className: "btn sm", type: "button", onclick: function () { approved.forEach(function (c) { st.picked[c.fips] = c.name; }); render(); }, text: "Add subdivide-approved (" + approved.length + ")" }) : null,
@@ -909,6 +964,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
     S.busy[key] = true; S.err[key] = null; render();
     var base = defaultCriteria(), c = Object.assign({}, st.c);
     var id = (st.state + "-" + names.join("-") + "-" + todayCT()).toLowerCase().replace(/[^a-z0-9-]+/g, "-").slice(0, 120);
+    rememberState(st.state);
     S.db.doc("runs/" + id).set({ state: st.state, counties: names, fips: fips, allApproved: false, minAcres: +c.minAcres || 10, criteria: c, criteriaChanged: critDiff(c, base), label: st.label.trim(), status: "queued", requestedAt: new Date().toISOString(), requestedBy: S.me || "" })
       .then(function () { S.busy[key] = false; delete S.local[key]; S.showNew = false; render(); })
       .catch(function (e) { S.busy[key] = false; S.err[key] = "Couldn't add it (" + ((e && e.code) || "error") + ")."; render(); });
@@ -917,7 +973,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
     var base = defaultCriteria();
     if (!r.criteria) return h("p", { className: "crit-line" }, h("b", { text: "Criteria: " }), "original defaults · " + critSummary(baseCriteria()));
     var ch = r.criteriaChanged || critDiff(r.criteria, base);
-    var labels = ch.map(function (k) { var f = CRIT_FIELDS.filter(function (x) { return x.k === k; })[0] || CRIT_TOGGLES.filter(function (x) { return x.k === k; })[0]; return f ? f.label.toLowerCase() : (k === "notes" ? "extra instructions" : k); });
+    var labels = ch.map(function (k) { if (k === "tn5Acre") k = "stateExemption"; var f = CRIT_FIELDS.filter(function (x) { return x.k === k; })[0] || CRIT_TOGGLES.filter(function (x) { return x.k === k; })[0]; return f ? f.label.toLowerCase() : (k === "notes" ? "extra instructions" : k); });
     return h("p", { className: "crit-line" }, h("b", { text: "Criteria: " }), critSummary(r.criteria), ch.length ? h("span", { className: "chg", text: " · changed for this search: " + labels.join(", ") }) : " · default", r.criteria.notes ? h("span", { className: "muted", text: " · \"" + r.criteria.notes + "\"" }) : null);
   }
 
