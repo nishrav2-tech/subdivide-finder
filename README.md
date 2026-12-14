@@ -13,7 +13,8 @@ Your own copy of Subdivide Finder, hosted on GitHub Pages, with its data in your
 |---|---|
 | `site/index.html` | The app (one page) |
 | `site/sf-adapter.js` | Connects the page to Supabase, Gmail and Claude |
-| `site/config.js` | Your settings (Supabase URL and public key are already filled in; you add the Google client ID) |
+| `site/config.js` | Your settings (Supabase URL and public key, already filled in) |
+| `supabase/functions/sf-gmail` | Sends email through Gmail and enforces who may send |
 | `supabase/migrations/20261109000000_subdivide_finder.sql` | Creates the `sf_` tables, security rules and live updates. Touches no CRM table |
 | `supabase/seed/sf_seed_2026-11-09.sql` | Today's TN search: 1 run, 53 deals, 12 agent emails. **Has agent contacts, so it's git-ignored** |
 | `supabase/functions/sf-draft/index.ts` | Edge Function that has Claude write emails (needs an Anthropic API key) |
@@ -57,23 +58,25 @@ supabase functions deploy sf-draft --project-ref yahosblylysopbxgztvg
 supabase secrets set ANTHROPIC_API_KEY=sk-ant-... --project-ref yahosblylysopbxgztvg
 ```
 
-## 4. Google: let the site read and send your Gmail (10 min)
+## 4. Gmail sending: send agent emails from the site (15 min, once)
 
-The site talks to Gmail straight from your browser. No password or token is stored on any server.
+Emails go out through the `sf-gmail` Edge Function, which keeps the Gmail sign-in on the server and checks permissions on every send. Only Jay (role `owner` in `sf_members`) can send by default. On the site's **Email access** tab Jay ticks **Can send** for anyone else (their emails go out from Jay's Gmail), and **Own Gmail** if they may connect and use their own Gmail instead.
 
 1. Go to [console.cloud.google.com](https://console.cloud.google.com), signed in as **jay@utopiancapitalinvest.com**, and create a project called "Subdivide Finder".
 2. **APIs & Services → Library →** search **Gmail API → Enable**.
-3. **APIs & Services → OAuth consent screen**: User type **Internal** (only your Workspace can use it, so Google needs no review). App name "Subdivide Finder", support email yours, then Save.
-4. **Data access / Scopes**: add `gmail.readonly` and `gmail.send`.
-5. **Credentials → Create credentials → OAuth client ID** → Application type **Web application** → **Authorized JavaScript origins**:
+3. **APIs & Services → OAuth consent screen (Google Auth Platform)**: App name "Subdivide Finder", support email yours.
+   - Audience **Internal** if only @utopiancapitalinvest.com Google accounts will ever connect (no Google review, sign-ins don't expire).
+   - Audience **External** if a teammate will connect a personal Gmail with "Own Gmail". Then press **Publish app** (In production). Google shows an "unverified app" warning on sign-in, which is expected; leaving it in Testing makes sign-ins expire every 7 days.
+4. **Data access → Add scopes**: `gmail.send`, `gmail.metadata`, plus `openid`, `email`, `profile`. (`gmail.metadata` reads only headers, so replies stay in the same thread; it can't read email bodies.)
+5. **Clients → Create client** → Application type **Web application** → **Authorized redirect URIs**:
    ```
-   https://nishrav2-tech.github.io
-   http://localhost:8000
+   https://yahosblylysopbxgztvg.supabase.co/functions/v1/sf-gmail
    ```
-   Then **Create** and copy the **Client ID**.
-6. Paste it into `site/config.js` in place of `PASTE_YOUR_CLIENT_ID.apps.googleusercontent.com`.
+   Create, then copy the **Client ID** and **Client secret**.
+6. Supabase dashboard → **Edge Functions → Secrets** → add `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` with those two values.
+7. On the site, open **Email access** and press **Connect Gmail**, signing in as jay@utopiancapitalinvest.com.
 
-On the site, press **Connect Gmail** once per session. Google keeps it connected for about an hour, then the button comes back.
+Every draft then shows **Send now** for people allowed to send. **Approve for Claude to send** still works as before.
 
 ## 5. GitHub: publish the site (5 min)
 
@@ -103,6 +106,6 @@ Once this site is live, tell Claude to "switch Subdivide Finder to Supabase". Th
 ## Troubleshooting
 
 - **"This account can't use Claude drafting"**: your sign-in email isn't in `sf_members` (step 1.5), or the `sf-draft` function isn't deployed.
-- **Connect Gmail does nothing**: the client ID in `config.js` is missing, or the site's address isn't in Authorized JavaScript origins (step 4.5).
+- **Connect Gmail says Gmail isn't set up**: the `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` secrets are missing (step 4.6). **Google says redirect_uri_mismatch**: the redirect URI in step 4.5 doesn't match exactly.
 - **Blank page after sign-in**: open the browser console (Cmd + Option + J) and check for a red error, usually a typo in `config.js`.
 - **Sent emails** appear in your Gmail Sent folder, threaded with the agent's emails. The signature comes from `SIGNATURE_TEXT` in `config.js`, because Gmail's API doesn't add your Gmail signature.
