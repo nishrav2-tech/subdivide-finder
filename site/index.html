@@ -379,7 +379,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
 </div>
 <header class="topbar">
   <a class="brand" href="#/" aria-label="Subdivide Finder home"><img src="logo.png" alt="Utopian Capital"><span class="sep"></span><span class="name">Subdivide Finder</span></a>
-  <nav class="tabs" id="tabs" aria-label="Sections"><a href="#/" id="tab-searches">Searches</a><a href="#/criteria" id="tab-criteria">Criteria</a></nav>
+  <nav class="tabs" id="tabs" aria-label="Sections"><a href="#/" id="tab-searches">Searches</a><a href="#/criteria" id="tab-criteria">Criteria</a><a href="#/email" id="tab-email">Email access</a></nav>
   <div class="top-right"><button type="button" class="inbox-btn" id="inbox-btn" hidden aria-label="Agent emails to read"></button><span id="fresh"></span><span id="sf-who"></span><a href="#" id="sf-signout">Sign out</a></div>
 </header>
 <main class="page" id="view"></main>
@@ -674,6 +674,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
   function parseRoute() {
     var p = (location.hash || "").replace(/^#\/?/, "").split("/"), r = { search: null, deal: null, page: "searches" };
     if (p[0] === "criteria") r.page = "criteria";
+    if (p[0] === "email") r.page = "email";
     if (p[0] === "search" && p[1]) { r.search = decodeURIComponent(p[1]); if (p[2]) r.deal = decodeURIComponent(p[2]); }
     return r;
   }
@@ -697,8 +698,10 @@ input[type=file]{font-size:12.5px;max-width:100%}
       ib.setAttribute("aria-expanded", String(!!S.showInbox));
     }
     document.title = (nUnread ? "(" + nUnread + ") " : "") + "Subdivide Finder";
-    var tc = document.getElementById("tab-criteria"), ts = document.getElementById("tab-searches");
-    if (tc) { if (S.route.page === "criteria") { tc.setAttribute("aria-current", "page"); ts.removeAttribute("aria-current"); } else { ts.setAttribute("aria-current", "page"); tc.removeAttribute("aria-current"); } }
+    [["tab-searches", "searches"], ["tab-criteria", "criteria"], ["tab-email", "email"]].forEach(function (t) {
+      var el = document.getElementById(t[0]); if (!el) return;
+      if (S.route.page === t[1]) el.setAttribute("aria-current", "page"); else el.removeAttribute("aria-current");
+    });
     var view = document.getElementById("view"); view.textContent = "";
     var slot = document.getElementById("drawer-slot");
     if (S.dbState !== "ready") { slot.textContent = ""; S.lastDrawer = null; }
@@ -708,7 +711,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
     add(view, bannerContent());
     if (S.showInbox) view.appendChild(inboxPanel());
     var r = S.route.search ? runById(S.route.search) : null;
-    view.appendChild(S.route.page === "criteria" ? criteriaView() : (r ? searchView(r) : searchesView()));
+    view.appendChild(S.route.page === "criteria" ? criteriaView() : S.route.page === "email" ? emailView() : (r ? searchView(r) : searchesView()));
 
     var d = r && S.route.deal ? dealById(S.route.deal) : null;
     if (d && S.lastDrawer === d.id && oldDr) {
@@ -1708,6 +1711,157 @@ input[type=file]{font-size:12.5px;max-width:100%}
     first: "Standard first email from my template. Skip anything the listing already answers and ask about anything the listing and Land Portal disagree on.",
     followup: "Short, friendly follow-up asking if they've had a chance to look at my questions."
   };
+  // ---------- Gmail sending from the dashboard (Dec 14) ----------
+  // The sf-gmail Edge Function holds the Gmail sign-ins and checks permissions on every send.
+  // Jay (owner) sends from his connected Gmail. Others can send only when Jay turns it on for them on
+  // the Email access tab, and can use their own Gmail only if Jay allows that too.
+  S.gm = { data: null, err: null, loading: false, at: 0, flash: null, members: null, membersErr: null, busy: {} };
+  S.sendMsg = {};
+  var SF_GMAIL = function () { return window.SF && window.SF.gmail; };
+  function loadGmail(force) {
+    var g = SF_GMAIL();
+    if (!g || S.gm.loading || (!force && S.gm.data && Date.now() - S.gm.at < 60000)) return;
+    S.gm.loading = true;
+    g.status().then(function (d) { S.gm.data = d; S.gm.err = null; }, function (e) { S.gm.err = (e && e.message) || "Couldn't reach the email service."; })
+      .then(function () { S.gm.loading = false; S.gm.at = Date.now(); render(); });
+  }
+  function loadMembers() {
+    if (!window.SF || !window.SF.sb) return;
+    window.SF.sb.from("sf_members").select("email,role,can_send,can_use_own_gmail,updated_at,updated_by").order("email").then(function (r) {
+      if (r.error) S.gm.membersErr = r.error.message; else { S.gm.members = r.data || []; S.gm.membersErr = null; }
+      render();
+    });
+  }
+  function setMember(email, patch) {
+    S.gm.busy[email] = true; render();
+    window.SF.sb.from("sf_members").update(patch).eq("email", email).select().then(function (r) {
+      S.gm.busy[email] = false;
+      if (r.error || !r.data || !r.data.length) S.gm.membersErr = "Couldn't change " + email + " (" + ((r.error && r.error.message) || "not allowed") + ").";
+      loadMembers();
+    });
+  }
+  function outsideHours() {
+    var p = new Intl.DateTimeFormat("en-US", { timeZone: TZ, hour: "numeric", hour12: false, weekday: "short" }).formatToParts(new Date());
+    var o = {}; p.forEach(function (x) { o[x.type] = x.value; });
+    var hr = (+o.hour) % 24, cut = (outreachRules().sendCutoff || 19);
+    return o.weekday === "Sat" || o.weekday === "Sun" || hr < 7 || hr >= cut;
+  }
+  // Returns { button, extra } for a draft the signed-in person may send, or null when they can't.
+  function sendControls(id, idea, o, key, getBody) {
+    var g = S.gm.data;
+    if (!g || !g.canSend) return null;
+    var owner = g.role === "owner";
+    var outr = o || (idea.threadId ? S.outreach.filter(function (x) { return x.threadId === idea.threadId; })[0] : null);
+    var holder = idea.kind === "reply" ? ((outr && outr.account) || (g.owner && g.owner.email) || null) : null;
+    var opts = [];
+    if (g.owner) opts.push({ v: "owner", email: g.owner.email, t: (owner ? "Your Gmail" : "Jay's Gmail") + " (" + g.owner.email + ")" });
+    if (g.canUseOwn && g.own) opts.push({ v: "own", email: g.own.email, t: "My Gmail (" + g.own.email + ")" });
+    if (holder) opts = opts.filter(function (x) { return x.email === holder; });
+    if (!opts.length) {
+      var why = !g.owner ? (owner ? "Connect your Gmail on the Email access tab to send from here." : "Jay's Gmail isn't connected yet, so this can't be sent from here.") :
+        "This conversation is in " + holder + "'s Gmail, which you can't send from.";
+      return { button: null, extra: h("div", { className: "small muted", text: why }) };
+    }
+    var sk = "from-" + id;
+    if (!opts.some(function (x) { return x.v === S.local[sk]; })) S.local[sk] = opts[0].v;
+    var busy = !!S.gm.busy["send-" + id];
+    var pick = opts.length > 1 ? h("label", { className: "f", style: "max-width:360px" }, "Send from",
+      (function () {
+        var sel = h("select", { id: sk, onchange: function (e) { S.local[sk] = e.target.value; render(); } });
+        opts.forEach(function (x) { var op = h("option", { value: x.v, text: x.t }); if (x.v === S.local[sk]) op.selected = true; sel.appendChild(op); });
+        return sel;
+      })()) : h("div", { className: "small muted", text: "Sends from " + opts[0].t + "." });
+    var extra = h("div", { style: "display:flex;flex-direction:column;gap:6px" }, pick,
+      outsideHours() ? h("div", { className: "small muted", text: "Heads up: it's outside your usual send hours (7 AM to " + ((outreachRules().sendCutoff || 19) - 12) + " PM Central, weekdays)." }) : null);
+    var button = h("button", { className: "btn primary", type: "button", disabled: busy ? true : null, text: busy ? "Sending…" : "Send now", onclick: function () {
+      var body = getBody();
+      S.gm.busy["send-" + id] = true; S.sendMsg[id] = null; render();
+      SF_GMAIL().send({ ideaId: id, from: S.local[sk], body: body }).then(function (r) {
+        S.sendMsg[id] = { ok: true, text: "Sent from " + r.from + "." + (r.warning ? " " + r.warning : "") };
+        delete S.local[key];
+      }, function (e) {
+        S.sendMsg[id] = { ok: false, text: "Not sent: " + ((e && e.message) || "something went wrong") };
+        if (e && e.code === "reconnect") loadGmail(true);
+      }).then(function () { S.gm.busy["send-" + id] = false; render(); });
+    } });
+    return { button: button, extra: extra };
+  }
+  function gmailConnect(kind) {
+    S.gm.busy["c-" + kind] = true; render();
+    SF_GMAIL().connect({ kind: kind }).then(function (r) { location.href = r.url; }, function (e) {
+      S.gm.busy["c-" + kind] = false; S.gm.flash = { ok: false, text: (e && e.message) || "Couldn't start the Google sign-in." }; render();
+    });
+  }
+  function gmailDisconnect(kind, member) {
+    S.gm.busy["d-" + kind + (member || "")] = true; render();
+    SF_GMAIL().disconnect({ kind: kind, member: member }).then(function () { loadGmail(true); }, function (e) { S.gm.flash = { ok: false, text: (e && e.message) || "Couldn't disconnect." }; })
+      .then(function () { S.gm.busy["d-" + kind + (member || "")] = false; render(); });
+  }
+  function acctLine(a) { return a.email + (a.name ? " (" + a.name + ")" : "") + " · connected " + fmtDT(a.connectedAt); }
+  function emailView() {
+    loadGmail();
+    var g = S.gm.data, owner = g && g.role === "owner";
+    var root = h("div");
+    root.appendChild(h("div", { className: "page-head" }, h("div", null, h("h1", { text: "Email access" }),
+      h("p", { text: "Send agent emails straight from Subdivide Finder through Gmail. Only Jay can send by default. Jay decides who else can send, and whether they may use their own Gmail instead of his." }))));
+    if (S.gm.flash) root.appendChild(h("div", { className: "alert" + (S.gm.flash.ok ? " info" : "") }, h("p", { text: S.gm.flash.text }),
+      h("button", { className: "btn sm ghost", type: "button", onclick: function () { S.gm.flash = null; render(); }, text: "Dismiss" })));
+    if (!g) { root.appendChild(h("div", { className: "empty", text: S.gm.err ? "Couldn't load email settings: " + S.gm.err : "Loading…" })); return root; }
+
+    var main = h("div", { className: "panel", style: "margin-bottom:16px" }, h("h3", { text: owner ? "Your sending Gmail" : "Jay's sending Gmail" }));
+    if (!g.configured) main.appendChild(h("p", { className: "note", text: "Gmail sending isn't switched on yet. " + (owner ? "Follow \"Gmail sending\" in the README to add the Google sign-in client to the server, then come back here and press Connect." : "Jay needs to finish the setup first.") }));
+    else if (g.owner) {
+      main.appendChild(h("p", { text: acctLine(g.owner) }));
+      if (owner) main.appendChild(h("div", { className: "row", style: "margin-top:10px" },
+        h("button", { className: "btn", type: "button", disabled: S.gm.busy["c-owner"] ? true : null, onclick: function () { gmailConnect("owner"); }, text: "Reconnect" }),
+        h("button", { className: "btn ghost", type: "button", disabled: S.gm.busy["d-owner"] ? true : null, onclick: function () { gmailDisconnect("owner"); }, text: "Disconnect" })));
+    } else if (owner) {
+      main.appendChild(h("p", { className: "small muted", text: "Not connected. Sign in with the Gmail you want agent emails to come from (normally jay@utopiancapitalinvest.com). Subdivide Finder only asks to send email and read message headers so replies stay in the same thread; it can't read your emails." }));
+      main.appendChild(h("div", { className: "row", style: "margin-top:10px" }, h("button", { className: "btn primary", type: "button", disabled: S.gm.busy["c-owner"] ? true : null, onclick: function () { gmailConnect("owner"); }, text: "Connect Gmail" })));
+    } else main.appendChild(h("p", { className: "small muted", text: "Jay hasn't connected his Gmail yet." }));
+    root.appendChild(main);
+
+    if (!owner) {
+      var mine = h("div", { className: "panel", style: "margin-bottom:16px" }, h("h3", { text: "Your access" }),
+        h("p", { text: g.canSend ? "You can send drafted emails from " + (g.owner ? g.owner.email : "Jay's Gmail") + "." : "You can't send email from Subdivide Finder. Ask Jay if you need to." }));
+      if (g.canUseOwn) {
+        mine.appendChild(h("p", { className: "small", style: "margin-top:8px", text: "Jay also lets you send from your own Gmail. " + (g.own ? "Connected: " + acctLine(g.own) : "Connect it below, then pick it in the Send from box on a draft.") }));
+        mine.appendChild(h("div", { className: "row", style: "margin-top:10px" }, g.own ?
+          h("button", { className: "btn ghost", type: "button", onclick: function () { gmailDisconnect("own"); }, text: "Disconnect my Gmail" }) :
+          h("button", { className: "btn primary", type: "button", disabled: (!g.configured || S.gm.busy["c-own"]) ? true : null, onclick: function () { gmailConnect("own"); }, text: "Connect my Gmail" })));
+        mine.appendChild(h("p", { className: "small muted", style: "margin-top:8px", text: "Replies to emails sent from your own Gmail land in your inbox, not Jay's, so Claude's checks won't pick them up. Paste anything important into the deal notes." }));
+      }
+      root.appendChild(mine);
+      return root;
+    }
+
+    if (!S.gm.members && !S.gm.membersErr) loadMembers();
+    var team = h("div", { className: "panel" }, h("h3", { text: "Who else can send" }),
+      h("p", { className: "small muted", style: "margin-bottom:10px", text: "Everyone starts with no sending. \"Can send\" lets them press Send now on a draft; it goes out from your Gmail. \"Own Gmail\" also lets them connect their own Gmail and choose it instead." }));
+    if (S.gm.membersErr) team.appendChild(h("div", { className: "alert", style: "margin:0 0 10px" }, h("p", { text: S.gm.membersErr })));
+    var others = (S.gm.members || []).filter(function (m) { return m.role !== "owner"; });
+    if (!S.gm.members) team.appendChild(h("p", { className: "small muted", text: "Loading team…" }));
+    else if (!others.length) team.appendChild(h("p", { className: "small muted", text: "No one else is on the team yet." }));
+    else {
+      var tb = h("tbody");
+      others.forEach(function (m) {
+        var busy = !!S.gm.busy[m.email];
+        var ownAcct = (g.others || []).filter(function (a) { return a && a.member === m.email; })[0];
+        tb.appendChild(h("tr", null,
+          h("td", null, h("b", { text: m.email }), m.updated_by ? h("div", { className: "small muted", text: "Changed " + fmtDT(m.updated_at) + " by " + m.updated_by }) : null),
+          h("td", null, h("label", { className: "check" }, h("input", { type: "checkbox", "aria-label": "Can send for " + m.email, checked: m.can_send ? true : null, disabled: busy ? true : null,
+            onchange: function (e) { setMember(m.email, e.target.checked ? { can_send: true } : { can_send: false, can_use_own_gmail: false }); } }), "Can send")),
+          h("td", null, h("label", { className: "check" }, h("input", { type: "checkbox", "aria-label": "Own Gmail for " + m.email, checked: m.can_use_own_gmail ? true : null, disabled: (busy || !m.can_send) ? true : null,
+            onchange: function (e) { setMember(m.email, { can_use_own_gmail: e.target.checked }); } }), "Own Gmail")),
+          h("td", null, ownAcct ? h("span", null, h("span", { className: "small", text: ownAcct.email + " " }),
+            h("button", { className: "btn sm ghost", type: "button", onclick: function () { gmailDisconnect("own", m.email); }, text: "Remove" })) : h("span", { className: "small muted", text: m.can_use_own_gmail ? "Not connected yet" : "" }))));
+      });
+      team.appendChild(h("table", { className: "t" }, h("thead", null, h("tr", null, h("th", { text: "Person" }), h("th", { text: "Send" }), h("th", { text: "Own Gmail" }), h("th", { text: "Connected Gmail" }))), tb));
+    }
+    team.appendChild(h("p", { className: "small muted", style: "margin-top:10px", text: "To add someone new to Subdivide Finder, ask Claude. They start with no sending until you turn it on here." }));
+    root.appendChild(team);
+    return root;
+  }
   function emailPanel(kind, id, o, d) {
     var idea = S.ideas[id] || {};
     var key = "ep-" + id;
@@ -1724,8 +1878,13 @@ input[type=file]{font-size:12.5px;max-width:100%}
     var wrap = h("div", { className: "compose", id: key });
     wrap.appendChild(h("div", { className: "lbl", text: kind === "first" ? "First email to the agent" : "Next email in this thread" }));
     var state = idea.state;
+    if (idea.sendError && (state === "draft" || state === "approved")) wrap.appendChild(h("div", { className: "alert", style: "margin:0" }, h("p", { text: "Last send attempt failed: " + idea.sendError })));
+    if (S.sendMsg[id]) wrap.appendChild(h("div", { className: "note " + (S.sendMsg[id].ok ? "ok-note" : ""), text: S.sendMsg[id].text }));
 
-    if (state === "draft" && idea.draft) {
+    if (state === "sending") {
+      wrap.appendChild(h("div", { className: "note", text: "Sending from Gmail" + (idea.sendingBy ? " (started by " + idea.sendingBy + ")" : "") + "…" }));
+      if (Date.now() - (Date.parse(idea.sendingAt) || 0) > 5 * 60e3) wrap.appendChild(h("div", { className: "small muted", text: "This has been sending for over 5 minutes. Check Gmail's Sent folder before trying again, then ask Claude to reset it." }));
+    } else if (state === "draft" && idea.draft) {
       var dr = idea.draft;
       if (st.body == null) st.body = dr.body || "";
       wrap.appendChild(h("div", { className: "small muted", text: "Claude wrote this " + fmtDT(idea.draftedAt) + " from your instruction: \"" + (idea.instruction || "") + "\"" }));
@@ -1734,15 +1893,22 @@ input[type=file]{font-size:12.5px;max-width:100%}
       ta.value = st.body;
       wrap.appendChild(ta);
       if (st.editing) wrap.appendChild(instructionEditor(key, st, idea.instruction, "Redraft with this", saveInstruction, function () { st.editing = false; render(); }));
-      else wrap.appendChild(h("div", { className: "row" },
-        h("button", { className: "btn primary", type: "button", onclick: function () { save({ state: "approved", approvedAt: now(), draft: Object.assign({}, dr, { body: st.body }) }); }, text: "Approve and send" }),
-        h("button", { className: "btn", type: "button", onclick: function () { st.editing = true; st.instr = idea.instruction || ""; render(); }, text: "Change instructions" }),
-        h("button", { className: "btn ghost", type: "button", onclick: function () { setIdea(id, null); }, text: "Discard" }),
-        h("span", { className: "state", text: "Sends on the next check (" + nextCheck() + "), inside your send hours. Edits above are what gets sent." })));
+      else {
+        var sc = sendControls(id, idea, o, key, function () { return st.body; });
+        wrap.appendChild(h("div", { className: "row" },
+          sc ? sc.button : null,
+          h("button", { className: sc && sc.button ? "btn" : "btn primary", type: "button", onclick: function () { save({ state: "approved", approvedAt: now(), draft: Object.assign({}, dr, { body: st.body }) }); }, text: sc ? "Approve for Claude to send" : "Approve and send" }),
+          h("button", { className: "btn", type: "button", onclick: function () { st.editing = true; st.instr = idea.instruction || ""; render(); }, text: "Change instructions" }),
+          h("button", { className: "btn ghost", type: "button", onclick: function () { setIdea(id, null); }, text: "Discard" })));
+        if (sc) wrap.appendChild(sc.extra);
+        wrap.appendChild(h("div", { className: "state", text: sc && sc.button ? "Send now sends it right away. Approve leaves it for Claude's next check (" + nextCheck() + "). Edits above are what gets sent." : "Sends on the next check (" + nextCheck() + "), inside your send hours. Edits above are what gets sent." }));
+      }
     } else if (state === "approved") {
       wrap.appendChild(h("div", { className: "note ok-note", text: "Approved " + fmtDT(idea.approvedAt) + ". Claude sends it on the next check (" + nextCheck() + "), or right away if you say \"check Subdivide Finder\" in chat." }));
       if (idea.draft) { var did = key + "-sent"; var det = h("details", { className: "msg out", id: did, open: !!S.open[did], ontoggle: function () { S.open[did] = det.open; } }, h("summary", { className: "small", text: "Show the approved email" }), h("div", { className: "body", text: idea.draft.body || "" })); wrap.appendChild(det); }
-      wrap.appendChild(h("div", { className: "row" }, h("button", { className: "btn sm", type: "button", onclick: function () { save({ state: "draft", approvedAt: null }); }, text: "Undo approval" })));
+      var sca = sendControls(id, idea, o, key, function () { return idea.draft ? idea.draft.body : ""; });
+      wrap.appendChild(h("div", { className: "row" }, sca ? sca.button : null, h("button", { className: "btn sm", type: "button", onclick: function () { save({ state: "draft", approvedAt: null }); }, text: "Undo approval" })));
+      if (sca) wrap.appendChild(sca.extra);
     } else if (state === "waiting") {
       wrap.appendChild(h("div", { className: "note", text: "Your instruction (" + fmtDT(idea.instructionAt) + "): \"" + idea.instruction + "\". Claude writes the draft on the next check (" + nextCheck() + "), or now if you say \"check Subdivide Finder\" in chat." }));
       if (st.editing) wrap.appendChild(instructionEditor(key, st, idea.instruction, "Save instruction", saveInstruction, function () { st.editing = false; render(); }));
@@ -1751,7 +1917,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
         h("button", { className: "btn sm ghost", type: "button", onclick: function () { setIdea(id, null); }, text: "Cancel" })));
     } else {
       if (state === "held") wrap.appendChild(h("div", { className: "alert", style: "margin:0" }, h("p", { text: "Claude held this one: " + (idea.heldReason || "it needs more detail from you") + " Update the instruction below." })));
-      if (state === "sent") wrap.appendChild(h("div", { className: "state ok", text: "Sent " + fmtDT(idea.sentAt) + ". Type a new instruction for the next email." }));
+      if (state === "sent") wrap.appendChild(h("div", { className: "state ok", text: "Sent " + fmtDT(idea.sentAt) + (idea.sentFrom ? " from " + idea.sentFrom : "") + (idea.sentBy ? " by " + idea.sentBy : "") + ". Type a new instruction for the next email." }));
       if (state === "done") wrap.appendChild(h("div", { className: "row" }, h("span", { className: "state", text: "Marked no reply needed." }), h("button", { className: "btn sm ghost", type: "button", onclick: function () { setIdea(id, null); }, text: "Reopen" })));
       if (!st.instr && state === "held") st.instr = idea.instruction || "";
       var noEmail = kind === "first" && d && !(d.agent && d.agent.email);
@@ -2273,6 +2439,13 @@ input[type=file]{font-size:12.5px;max-width:100%}
   setInterval(render, 60000);
 
   // ---------- boot ----------
+  (function () {
+    var q = new URLSearchParams(location.search);
+    if (q.get("gmail")) {
+      S.gm.flash = q.get("gmail") === "connected" ? { ok: true, text: "Connected " + (q.get("account") || "Gmail") + "." } : { ok: false, text: q.get("msg") || "Gmail wasn't connected." };
+      try { history.replaceState(null, "", location.pathname + location.hash); } catch (e) {}
+    }
+  })();
   S.route = parseRoute();
   window.addEventListener("hashchange", function () { var prev = S.route.search, prevPage = S.route.page; S.route = parseRoute(); if (prev !== S.route.search || prevPage !== S.route.page) { S.q = ""; window.scrollTo(0, 0); } render(); });
   document.addEventListener("keydown", function (e) {
@@ -2296,6 +2469,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
   window.claude.use("db").then(function (db) {
     if (!db) { clearTimeout(timer); S.dbState = "none"; render(); return; }
     S.db = db;
+    loadGmail(true);
     try { window.SF.sb.auth.getSession().then(function (r) { var u = r && r.data && r.data.session && r.data.session.user; if (u) S.me = u.email; }); } catch (e) {}
     timer = setTimeout(function () { if (S.dbState === "loading") { S.dbState = "error"; S.dbError = "the data store didn't answer"; render(); } }, 15000);
     var fail = function (e) { clearTimeout(timer); S.dbState = "error"; S.dbError = e && e.code; render(); };

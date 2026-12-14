@@ -307,7 +307,23 @@
     });
   };
 
-  window.SF = { sb: sb, connectGmail: function () { return connectGmail().then(function () { return mcp.invalidate(); }); } };
+  // ---------------- Gmail sending (server side, Edge Function sf-gmail) ----------------
+  function gmailCall(action, extra) {
+    return sb.functions.invoke("sf-gmail", { body: Object.assign({ action: action }, extra || {}) }).then(function (r) {
+      if (!r.error) return r.data;
+      var ctx = r.error.context;
+      if (ctx && typeof ctx.json === "function") return ctx.json().then(function (j) { throw { code: j.code || "error", message: j.error || r.error.message }; }, function () { throw { code: "error", message: r.error.message }; });
+      throw { code: "error", message: r.error.message || "Request failed" };
+    });
+  }
+  var gmailApi = {
+    status: function () { return gmailCall("status"); },
+    connect: function (o) { return gmailCall("connect", o); },
+    disconnect: function (o) { return gmailCall("disconnect", o); },
+    send: function (o) { return gmailCall("send", o); }
+  };
+
+  window.SF = { sb: sb, gmail: gmailApi, connectGmail: function () { return connectGmail().then(function () { return mcp.invalidate(); }); } };
   window.claude = {
     use: function (name) {
       return ready.then(function () {
