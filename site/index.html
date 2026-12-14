@@ -312,6 +312,19 @@ table.t.uw-t .neg,.uw-sum .neg{color:var(--danger)}
 .tabs a:hover{background:var(--surface-2);color:var(--ink)}
 .tabs a[aria-current=page]{background:var(--ink);color:var(--surface)}
 /* criteria */
+.score{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:8px}
+.score .g{border-radius:var(--r-md);padding:8px 10px;background:var(--surface-2);display:flex;flex-direction:column;gap:2px;min-width:0}
+.score .g .k{font-size:11px;color:var(--ink-3);text-transform:uppercase;letter-spacing:.04em}
+.score .g .l{font-family:var(--serif);font-size:26px;font-weight:600;line-height:1}
+.score .g .w{font-size:12px;color:var(--ink-2);line-height:1.35}
+.score .gA{background:var(--success-soft)} .score .gA .l{color:var(--success-ink)}
+.score .gB{background:var(--gold-soft)} .score .gB .l{color:var(--gold-ink)}
+.score .gC{background:var(--danger-soft)} .score .gC .l{color:var(--danger)}
+.score .gU .l{color:var(--ink-3)}
+.pc{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px;font-size:13px}
+.pc ul{margin:4px 0 0 16px;padding:0} .pc li{margin:2px 0}
+.pc .pro b{color:var(--success-ink)} .pc .con b{color:var(--danger)}
+@media (max-width:640px){.score{grid-template-columns:1fr 1fr}.pc{grid-template-columns:1fr}}
 .land-box{background:var(--surface-2);border-radius:var(--r-md);padding:12px 14px;margin-bottom:14px}
 .land-h{font-weight:600;font-size:13px;margin-bottom:8px}
 .land-line{font-size:12.5px;color:var(--ink-2);margin-top:6px}
@@ -695,6 +708,71 @@ input[type=file]{font-size:12.5px;max-width:100%}
     return h("div", { className: "land-line" }, h("b", { className: lc.s === "bad" || lc.s === "landlocked" ? "bad" : lc.s === "ok" ? "ok" : "", text: lc.t }),
       " · Flood " + f(d.lpFloodPct, "%") + " · Wetlands " + f(d.lpWetlandsPct, "%") + " · Avg slope " + f(d.lpSlopeAvg, "%") + " · " + (d.lpLandlocked ? (isLandlocked(d) ? "Landlocked" : "Not landlocked") : "Landlocked ?") +
       (d.lpFrontageDepth ? " · Frontage:depth " + d.lpFrontageDepth : ""));
+  }
+  // ---------- Scorecard (Dec 14): quick A/B/C grades + pros and cons for a property ----------
+  // Price: asking vs the 2x offer (A at or under it, B within the negotiable band, C above it).
+  // Land: flood, wetlands, avg slope vs the search's land filters (A clean, B within limits, C fails).
+  // Frontage: best known road frontage vs what the split needs (A clears, B at least half, C under half or landlocked).
+  // Resale speed: months to sell out the split (A 12 or less, B up to 24, C longer).
+  function ftNum(t) { var m = String(t || "").replace(/,/g, "").match(/(\d+(?:\.\d+)?)\s*\+?\s*(ft|feet|foot|')/i); return m ? +m[1] : null; }
+  function scoreCard(d) {
+    var r = d.runId ? runById(d.runId) : null, crit = Object.assign({}, defaultCriteria(), (r && r.criteria) || {}), lc = landCheck(d);
+    var g = {}, pros = [], cons = [], pctTxt = function (x) { return Math.round(Math.abs(x) * 100) + "%"; };
+    // Price
+    var band = (+crit.negotiableBand || 20) / 100, av = d.askVsHigh != null && !isNaN(+d.askVsHigh) ? +d.askVsHigh : (d.asking && d.offerHigh ? d.asking / d.offerHigh - 1 : null);
+    if (av == null) g.price = { l: "?", w: "No offer math yet" };
+    else if (av <= 0) g.price = { l: "A", w: "Asking is " + pctTxt(av) + " under the 2x offer" };
+    else if (av <= band) g.price = { l: "B", w: "Asking is " + pctTxt(av) + " over the 2x offer (negotiable)" };
+    else g.price = { l: "C", w: "Asking is " + pctTxt(av) + " over the 2x offer: offer at market" };
+    if (d.priceScreen === "Below 25th") pros.push("Priced below the county's 25th percentile $/ac");
+    if (d.priceScreen === "Above 75th") cons.push("Priced above the county's 75th percentile $/ac");
+    if (d.days != null && +d.days >= 180) pros.push("On the market " + d.days + " days: the seller may negotiate");
+    // Land
+    var f = function (v) { return Math.round(+v * 10) / 10; };
+    if (lc.s === "unknown") g.land = { l: "?", w: "Land Portal land facts not saved yet" };
+    else if (lc.s === "bad" || lc.s === "landlocked") { g.land = { l: "C", w: lc.t }; cons.push(lc.t.replace(/^Bad land: /, "Fails your land filters: ")); }
+    else {
+      var clean = (d.lpFloodPct == null || +d.lpFloodPct <= 5) && (d.lpWetlandsPct == null || +d.lpWetlandsPct <= 5) && (d.lpSlopeAvg == null || +d.lpSlopeAvg <= 10);
+      g.land = { l: clean ? "A" : "B", w: [d.lpFloodPct != null ? f(d.lpFloodPct) + "% flood" : "", d.lpWetlandsPct != null ? f(d.lpWetlandsPct) + "% wetlands" : "", d.lpSlopeAvg != null ? f(d.lpSlopeAvg) + "% avg slope" : ""].filter(Boolean).join(", ") };
+    }
+    if (d.lpSlopeAvg != null && +d.lpSlopeAvg <= 5) pros.push("Mostly flat (" + f(d.lpSlopeAvg) + "% average slope)");
+    else if (d.lpSlopeAvg != null && +d.lpSlopeAvg > 15) cons.push("Steep: " + f(d.lpSlopeAvg) + "% average slope");
+    if (d.lpFloodPct != null && +d.lpFloodPct > 0 && +d.lpFloodPct <= +crit.maxFloodPct) cons.push(f(d.lpFloodPct) + "% in a flood zone");
+    if (d.lpWetlandsPct != null && +d.lpWetlandsPct > 5 && (crit.maxWetlandsPct === "" || +d.lpWetlandsPct <= +crit.maxWetlandsPct)) cons.push(f(d.lpWetlandsPct) + "% wetlands");
+    if (/minimal/i.test(d.lpFloodZone || "") && +d.lpFemaCoverRaw > 25) pros.push("FEMA zone X (minimal flood risk)");
+    // Frontage
+    var fp = d.prep && d.prep.items && d.prep.items.frontage, need = +d.frontageNeeded || null;
+    var known = [ftNum(fp && fp.v), ftNum(d.frontageListed), d.lpFrontage != null ? +d.lpFrontage : null].filter(function (x) { return x != null && !isNaN(x); });
+    var have = known.length ? known[0] : null, lpOnly = !ftNum(fp && fp.v) && !ftNum(d.frontageListed) && d.lpFrontage != null;
+    if (isLandlocked(d)) g.front = { l: "C", w: "Landlocked (no public road frontage)" };
+    else if (have == null && d.screen === "Frontage short") g.front = { l: "C", w: "Frontage short per the search" + (need ? " (needs " + Math.round(need).toLocaleString("en-US") + " ft)" : "") };
+    else if (have == null) g.front = { l: "?", w: "No frontage figure yet" + (need ? " (needs " + Math.round(need).toLocaleString("en-US") + " ft)" : "") };
+    else if (!need || have >= need) g.front = { l: "A", w: Math.round(have).toLocaleString("en-US") + " ft" + (need ? " vs " + Math.round(need).toLocaleString("en-US") + " ft needed" : "") };
+    else g.front = { l: have >= need / 2 ? "B" : "C", w: Math.round(have).toLocaleString("en-US") + " of " + Math.round(need).toLocaleString("en-US") + " ft needed" + (have >= need / 2 ? "" : ": would need a road") };
+    if (lpOnly && have != null) cons.push("Frontage is from Land Portal only: verify with the agent");
+    if (g.front.l === "A" && have >= (need || 0) * 1.5 && have > 500) pros.push("Plenty of road frontage (" + Math.round(have).toLocaleString("en-US") + " ft)");
+    // Resale speed
+    var mo = String(d.months || "").match(/(\d+)/), m = mo ? +mo[1] : null;
+    if (m == null) g.speed = { l: "?", w: "No sell-out estimate" };
+    else g.speed = { l: m <= 12 ? "A" : m <= 24 ? "B" : "C", w: "About " + d.months + " months to sell out" + (d.splitLots ? " (" + (d.splitLots === 1 ? "sold whole" : d.splitLots + " lots") + ")" : "") };
+    // Other facts
+    if (d.lpCheck && /mismatch|no match|differs/i.test(d.lpCheck)) cons.push("Land Portal parcel doesn't match the listing cleanly (" + d.lpCheck + ")");
+    if (d.splitLots && d.lotSize && +d.lotSize < 10 && d.state === "TX") cons.push("Lots under 10 ac need a county plat in Texas");
+    if (bucketOf(d) === "access") cons.push("Needs access work (road or improved drive) before splitting");
+    if (bucketOf(d) === "golden") pros.push("Good land with frontage: worth an offer at market even though asking is high");
+    var L = { A: 3, B: 2, C: 1 }, ls = ["price", "land", "front", "speed"].map(function (k) { return L[g[k].l]; }).filter(Boolean);
+    var avg = ls.length ? ls.reduce(function (a, b) { return a + b; }, 0) / ls.length : null;
+    var overall = ls.length < 2 ? "?" : avg >= 2.5 ? "A" : avg >= 1.75 ? "B" : "C";
+    if (g.land.l === "C" || g.front.l === "C" && isLandlocked(d)) overall = "C";
+    var tile = function (k, label) { var x = g[k]; return h("div", { className: "g g" + (x.l === "?" ? "U" : x.l) }, h("span", { className: "k", text: label }), h("span", { className: "l", text: x.l }), h("span", { className: "w", text: x.w })); };
+    var box = h("div", { className: "box" }, h("div", { className: "row", style: "justify-content:space-between" },
+      h("span", { className: "lbl", style: "margin:0", text: "Scorecard" }),
+      h("span", { className: "small", text: "Overall " + overall + (ls.length < 4 ? " (" + (4 - ls.length) + " not graded yet)" : "") })),
+      h("div", { className: "score" }, tile("price", "Price"), tile("land", "Land"), tile("front", "Frontage"), tile("speed", "Resale speed")));
+    if (pros.length || cons.length) box.appendChild(h("div", { className: "pc" },
+      h("div", { className: "pro" }, h("b", { text: "Pros" }), pros.length ? h("ul", null, pros.map(function (t) { return h("li", { text: t }); })) : h("div", { className: "small muted", text: "None found yet" })),
+      h("div", { className: "con" }, h("b", { text: "Cons" }), cons.length ? h("ul", null, cons.map(function (t) { return h("li", { text: t }); })) : h("div", { className: "small muted", text: "None found yet" }))));
+    return box;
   }
   function colFor(d) {
     if (d.col && CMAP[d.col]) return CMAP[d.col].id;
@@ -1774,6 +1852,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
     var stageRow = h("div", { className: "f stage-row" }, h("label", { "for": "move-" + d.id, text: "Stage" }), moveSel,
       S.err["deal-" + d.id] ? h("span", { className: "state err", text: S.err["deal-" + d.id] }) : null);
     if (d._orphan) body.appendChild(h("div", { className: "box" }, stageRow));
+    if (!d._orphan) body.appendChild(scoreCard(d));
     if (!d._orphan) { var pb = pipeBar(d, c); pb.appendChild(landLine(d)); body.appendChild(pb); }
     if (!d._orphan) body.appendChild(offerTermsBox(d, c));
     if (!d._orphan) { var sa = stageActions(d, c); if (sa) body.appendChild(sa); }
