@@ -312,6 +312,10 @@ table.t.uw-t .neg,.uw-sum .neg{color:var(--danger)}
 .tabs a:hover{background:var(--surface-2);color:var(--ink)}
 .tabs a[aria-current=page]{background:var(--ink);color:var(--surface)}
 /* criteria */
+.land-box{background:var(--surface-2);border-radius:var(--r-md);padding:12px 14px;margin-bottom:14px}
+.land-h{font-weight:600;font-size:13px;margin-bottom:8px}
+.land-line{font-size:12.5px;color:var(--ink-2);margin-top:6px}
+.land-line b.bad{color:var(--danger)} .land-line b.ok{color:var(--success-ink)}
 .crit-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}
 .unit-wrap{display:flex;align-items:center;gap:6px}
 .unit-wrap input{flex:1;min-width:0}
@@ -657,6 +661,41 @@ input[type=file]{font-size:12.5px;max-width:100%}
     S.all = S.deals.concat(orphans);
   }
   function dealsForRun(r) { return S.all.filter(function (d) { return d.runId === r.id; }); }
+  // ---------- Land check (Dec 14) ----------
+  // Uses the Land Portal facts saved on each deal (lpFloodPct, lpWetlandsPct, lpSlopeAvg, lpLandlocked) and the
+  // search's land filters (blank = no limit). Editing a search's land filters re-sorts its board right away.
+  function landCrit(d) {
+    var base = defaultCriteria(), r = d && d.runId ? runById(d.runId) : null, rc = (r && r.criteria) || {}, out = {};
+    LAND_FIELDS.concat(LAND_TOGGLES).forEach(function (f) { out[f.k] = rc[f.k] !== undefined ? rc[f.k] : base[f.k]; });
+    return out;
+  }
+  function isLandlocked(d) { return /^y/i.test(String(d.lpLandlocked || "")) || d.lpCheck === "Landlocked"; }
+  function landCheck(d) {
+    var c = landCrit(d), lim = function (v) { return v !== "" && v != null && !isNaN(+v); }, why = [];
+    var known = d.lpFloodPct != null || d.lpWetlandsPct != null || d.lpSlopeAvg != null;
+    if (c.noLandlocked && isLandlocked(d)) return { s: "landlocked", t: "Landlocked", c: c };
+    if (lim(c.maxFloodPct) && d.lpFloodPct != null && +d.lpFloodPct > +c.maxFloodPct) why.push(Math.round(d.lpFloodPct) + "% flood zone");
+    if (lim(c.maxWetlandsPct) && d.lpWetlandsPct != null && +d.lpWetlandsPct > +c.maxWetlandsPct) why.push(Math.round(d.lpWetlandsPct) + "% wetlands");
+    if (lim(c.maxSlopeAvg) && d.lpSlopeAvg != null && +d.lpSlopeAvg > +c.maxSlopeAvg) why.push((Math.round(d.lpSlopeAvg * 10) / 10) + "% avg slope");
+    if (why.length) return { s: "bad", t: "Bad land: " + why.join(", "), c: c };
+    return { s: known ? "ok" : "unknown", t: known ? "Land passes your filters" : "Land not checked yet", c: c };
+  }
+  function priceHigh(d) { return d.dealClass === "Pass" || d.priceScreen === "Above 75th"; }
+  function frontageShort(d) { return d.screen === "Frontage short" || (d.screen === "Fail" && isLandlocked(d)); }
+  // Which of Jay's buckets a deal is in, from land, frontage and price.
+  function bucketOf(d) {
+    var lc = landCheck(d);
+    if (lc.s === "bad" || lc.s === "landlocked") return "badland";
+    if (frontageShort(d)) return lc.c.keepShortFrontage && !priceHigh(d) && !isLandlocked(d) ? "access" : "out";
+    if (priceHigh(d)) return lc.c.keepPricedHigh ? "golden" : "out";
+    return "";
+  }
+  function landLine(d) {
+    var lc = landCheck(d), f = function (v, u) { return v == null ? "?" : (Math.round(+v * 10) / 10) + u; };
+    return h("div", { className: "land-line" }, h("b", { className: lc.s === "bad" || lc.s === "landlocked" ? "bad" : lc.s === "ok" ? "ok" : "", text: lc.t }),
+      " · Flood " + f(d.lpFloodPct, "%") + " · Wetlands " + f(d.lpWetlandsPct, "%") + " · Avg slope " + f(d.lpSlopeAvg, "%") + " · " + (d.lpLandlocked ? (isLandlocked(d) ? "Landlocked" : "Not landlocked") : "Landlocked ?") +
+      (d.lpFrontageDepth ? " · Frontage:depth " + d.lpFrontageDepth : ""));
+  }
   function colFor(d) {
     if (d.col && CMAP[d.col]) return CMAP[d.col].id;
     var os = d.offer && d.offer.status;
@@ -664,6 +703,10 @@ input[type=file]{font-size:12.5px;max-width:100%}
     if (os === "Submitted" || os === "Countered" || d.stage === "offer") return "offer";
     if (d.stage === "rejected" || d.stage === "dead") return "rejected";
     if (d.stage === "offerready") return "offerready";
+    var early = !d.stage || d.stage === "new" || d.stage === "contacting" || d.stage === "talking" || d.stage === "review";
+    var bk = bucketOf(d);
+    if (early && (bk === "badland" || bk === "out")) return "rejected";
+    if ((!d.stage || d.stage === "new") && bk === "access") return "review";
     if (d.stage === "underwriting" || d.stage === "approved") return "underwriting";
     if (d.stage === "review" || d.stage === "ready") return "review";
     if (d.screen === "Ready to offer" && (!d.stage || d.stage === "new")) return "review";
@@ -777,6 +820,17 @@ input[type=file]{font-size:12.5px;max-width:100%}
   }
 
   // ---------- Criteria (defaults + per search) ----------
+  // Land filters (Dec 14, Jay): bad land is filtered out before price or frontage matter. Blank = no limit.
+  var LAND_FIELDS = [
+    { k: "maxFloodPct", label: "Max FEMA flood zone", unit: "%", def: 25, help: "Share of the tract in a FEMA flood zone (Land Portal FEMA Coverage)." },
+    { k: "maxWetlandsPct", label: "Max wetlands", unit: "%", def: 25, help: "Share of the tract that is wetlands (Land Portal Wetlands Coverage)." },
+    { k: "maxSlopeAvg", label: "Max average slope", unit: "%", def: 20, help: "Land Portal's Slope Avg for the whole parcel." }
+  ];
+  var LAND_TOGGLES = [
+    { k: "noLandlocked", label: "Filter out landlocked parcels", def: true },
+    { k: "keepShortFrontage", label: "Keep good land with short or no frontage when the price works (we can build a road)", def: true },
+    { k: "keepPricedHigh", label: "Keep good land with good frontage even when asking is above market (offer at market and follow up)", def: true }
+  ];
   var CRIT_FIELDS = [
     { k: "minAcres", label: "Minimum acres", unit: "ac", def: 10, help: "Smaller tracts don't subdivide well." },
     { k: "maxAcres", label: "Maximum acres", unit: "ac", def: "", help: "Blank means no upper limit." },
@@ -796,6 +850,8 @@ input[type=file]{font-size:12.5px;max-width:100%}
     { k: "lpRequired", label: "Every parcel must match Land Portal before it can pass the screens", def: true }
   ];
   var OUT_FIELDS = { sendCutoff: 19, noWeekends: true, followUpDays: 3 };
+  CRIT_FIELDS = LAND_FIELDS.map(function (f) { return Object.assign({ land: true }, f); }).concat(CRIT_FIELDS);
+  CRIT_TOGGLES = LAND_TOGGLES.map(function (f) { return Object.assign({ land: true }, f); }).concat(CRIT_TOGGLES);
   function baseCriteria() { var c = {}; CRIT_FIELDS.forEach(function (f) { c[f.k] = f.def; }); CRIT_TOGGLES.forEach(function (f) { c[f.k] = f.def; }); c.notes = ""; return c; }
   function savedSettings() { return S.settings.criteria || {}; }
   function legacyCrit(c) { c = Object.assign({}, c || {}); if (c.tn5Acre != null && c.stateExemption == null) c.stateExemption = !!c.tn5Acre; delete c.tn5Acre; return c; }
@@ -813,20 +869,24 @@ input[type=file]{font-size:12.5px;max-width:100%}
     var fr = "frontage " + c.frontageMin + " ft or " + c.frontagePerAcre + " ft/ac per lot";
     return [c.minAcres + (c.maxAcres ? " to " + c.maxAcres : "+") + " ac", c.targetMultiple + "x target", "fewest lots to " + c.targetMultiple + "x, max " + c.maxLotsPer10 + " per 10 ac", c.maxMonths + "-month sell-out", fr].join(" · ");
   }
-  function critInputs(c, prefix, base, onChange) {
+  function critInputs(c, prefix, base, onChange, landOnly) {
+    var landGrid = h("div", { className: "crit-grid" }), landTg = h("div", { className: "crit-toggles" });
     var grid = h("div", { className: "crit-grid" });
     CRIT_FIELDS.forEach(function (f) {
+      if (landOnly && !f.land) return;
       var changed = base && String(c[f.k] == null ? "" : c[f.k]) !== String(base[f.k] == null ? "" : base[f.k]);
-      grid.appendChild(h("label", { className: "f crit" + (changed ? " changed" : "") }, f.label,
+      (f.land ? landGrid : grid).appendChild(h("label", { className: "f crit" + (changed ? " changed" : "") }, f.label,
         h("span", { className: "unit-wrap" }, h("input", { type: "number", step: "any", id: prefix + f.k, value: c[f.k] == null ? "" : String(c[f.k]), placeholder: f.def === "" ? "none" : "", oninput: function (e) { var v = e.target.value; c[f.k] = v === "" ? "" : +v; if (onChange) onChange(); } }), h("span", { className: "unit", text: f.unit })),
         h("span", { className: "help", text: changed ? "Default is " + critValueText(f, base[f.k]) : f.help })));
     });
     var tg = h("div", { className: "crit-toggles" });
     CRIT_TOGGLES.forEach(function (f) {
+      if (landOnly && !f.land) return;
       var changed = base && !!c[f.k] !== !!base[f.k];
-      tg.appendChild(h("label", { className: "check" + (changed ? " changed" : "") }, h("input", { type: "checkbox", id: prefix + f.k, checked: c[f.k] ? true : null, onchange: function (e) { c[f.k] = e.target.checked; if (onChange) onChange(); } }), f.label));
+      (f.land ? landTg : tg).appendChild(h("label", { className: "check" + (changed ? " changed" : "") }, h("input", { type: "checkbox", id: prefix + f.k, checked: c[f.k] ? true : null, onchange: function (e) { c[f.k] = e.target.checked; if (onChange) onChange(); } }), f.label));
     });
-    return [grid, tg];
+    var land = h("div", { className: "land-box" }, h("div", { className: "land-h", text: "Land filters (applied first: bad land is filtered out no matter the price or frontage)" }), landGrid, landTg);
+    return landOnly ? [land] : [land, grid, tg];
   }
 
   function criteriaView() {
@@ -1027,6 +1087,26 @@ input[type=file]{font-size:12.5px;max-width:100%}
       .then(function () { S.busy[key] = false; delete S.local[key]; S.showNew = false; render(); })
       .catch(function (e) { S.busy[key] = false; S.err[key] = "Couldn't add it (" + ((e && e.code) || "error") + ")."; render(); });
   }
+  // Per-search land filters: change them and the board re-sorts right away (the Land Portal facts are on each deal).
+  function landFilterPanel(r) {
+    var key = "landf-" + r.id, cur = Object.assign({}, defaultCriteria(), r.criteria || {});
+    var st = S.local[key] || (S.local[key] = { c: {}, open: false });
+    LAND_FIELDS.concat(LAND_TOGGLES).forEach(function (f) { if (!(f.k in st.c)) st.c[f.k] = cur[f.k]; });
+    var did = "lfd-" + r.id;
+    var det = h("details", { className: "panel", id: did, style: "margin:0 0 16px", open: !!S.open[did], ontoggle: function () { S.open[did] = det.open; } },
+      h("summary", { style: "cursor:pointer;font-weight:600" }, "Land filters for this search: " +
+        [["maxFloodPct", "flood"], ["maxWetlandsPct", "wetlands"], ["maxSlopeAvg", "avg slope"]].map(function (x) { var v = cur[x[0]]; return x[1] + " " + (v === "" || v == null ? "any" : "≤ " + v + "%"); }).join(", ") +
+        (cur.noLandlocked ? ", no landlocked" : "")));
+    det.appendChild(h("div", { style: "margin-top:10px" }, critInputs(st.c, "lf-" + r.id + "-", defaultCriteria(), function () { st.dirty = true; }, true)));
+    det.appendChild(h("div", { className: "row" },
+      h("button", { className: "btn primary", type: "button", onclick: function () {
+        var c = Object.assign({}, r.criteria || defaultCriteria(), st.c);
+        S.db.doc("runs/" + r.id).update({ criteria: c, criteriaChanged: critDiff(c, defaultCriteria()) }).then(function () { st.dirty = false; S.err[key] = null; render(); })
+          .catch(function (e) { S.err[key] = "Couldn't save (" + ((e && e.code) || "error") + ")."; render(); });
+      }, text: "Save and re-sort this search" }),
+      S.err[key] ? h("span", { className: "state err", text: S.err[key] }) : h("span", { className: "state", text: "Properties without Land Portal land facts aren't filtered until Claude fills them in." })));
+    return det;
+  }
   function runCriteriaLine(r) {
     var base = defaultCriteria();
     if (!r.criteria) return h("p", { className: "crit-line" }, h("b", { text: "Criteria: " }), "original defaults · " + critSummary(baseCriteria()));
@@ -1104,6 +1184,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
         r.status === "queued" ? h("button", { className: "btn sm ghost", type: "button", onclick: function () { S.db.doc("runs/" + r.id).delete().then(function () { go(null); }).catch(function () {}); }, text: "Remove from queue" }) : null)));
 
     root.appendChild(runCriteriaLine(r));
+    root.appendChild(landFilterPanel(r));
     if (!ds.length) { root.appendChild(h("div", { className: "empty", text: r.status === "done" ? "This search finished with no shortlisted properties." : "Nothing yet. Claude fills this in when the search runs." })); return root; }
 
     // Summary of the spreadsheet
@@ -1169,7 +1250,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
       if (!items.length) col.appendChild(h("div", { className: "col-empty", text: "Nothing here" }));
       if (c.id === "rejected" && items.length) {
         // Three clusters inside Rejected: Land Portal-only frontage (needs a final look), manual rejections (folded), everything else.
-        var g = { lp: [], manual: [], other: [] };
+        var g = { lp: [], manual: [], other: [], land: [] };
         items.forEach(function (d) { g[rejGroup(d)].push(d); });
         var sub = function (t, n, warn) { return h("div", { className: "rej-sub" + (warn ? " warn" : "") }, h("span", { text: t }), h("span", { className: "n", text: String(n) })); };
         col.appendChild(sub("Needs final rejection review", g.lp.length, true));
@@ -1181,6 +1262,11 @@ input[type=file]{font-size:12.5px;max-width:100%}
           h("summary", null, sub("Rejected by you or your team", g.manual.length)));
         g.manual.forEach(function (d) { det.appendChild(dealTile(d, c, r)); });
         col.appendChild(det);
+        var lk = "rejl-" + r.id;
+        var detL = h("details", { className: "rej-grp", id: lk, open: !!S.open[lk] || !!ql, ontoggle: function () { S.open[lk] = detL.open; } },
+          h("summary", null, sub("Bad land or landlocked (your land filters)", g.land.length)));
+        g.land.forEach(function (d) { detL.appendChild(dealTile(d, c, r)); });
+        col.appendChild(detL);
         col.appendChild(sub("Price, confirmed frontage, other screens", g.other.length));
         col.appendChild(h("div", { className: "rej-hint", text: "Frontage short per the listing or agent (alone or with Land Portal), other failed screens, and dead listings." }));
         var rk = "rej-" + r.id, cap = (!S.open[rk] && !ql) ? 6 : g.other.length;
@@ -1216,13 +1302,16 @@ input[type=file]{font-size:12.5px;max-width:100%}
       h("span", { className: "m num", text: [d.county, d.acres != null ? d.acres + " ac" : "", money(d.asking)].filter(Boolean).join(" · ") }),
       line ? h("span", { className: "o num", text: line }) : null,
       (pc || (d.files && d.files.length)) ? h("span", { className: "m", text: [pc ? (pc.uw ? "Underwriting facts " : "Review facts ") + pc.known + "/" + pc.total : "", (d.files && d.files.length) ? d.files.length + (d.files.length === 1 ? " file" : " files") : ""].filter(Boolean).join(" · ") }) : null,
-      (unreadForDeal(d) || flag || killer || (pc && (pc.issue || pc.verify)) || c.id === "contact") ? h("span", { className: "tags" },
+      (unreadForDeal(d) || flag || killer || (pc && (pc.issue || pc.verify)) || c.id === "contact" || (c.id !== "rejected" && (bucketOf(d) || landCheck(d).s === "unknown"))) ? h("span", { className: "tags" },
         unreadForDeal(d) ? pill(unreadForDeal(d) + " unread email" + (unreadForDeal(d) === 1 ? "" : "s"), "var(--danger-soft)", "var(--danger)", true) : null,
         pc && pc.issue ? pill(pc.issue + (pc.issue === 1 ? " problem found" : " problems found"), "var(--warn-soft)", "var(--warn-ink)", true) : null,
         pc && pc.verify ? pill("Frontage: Land Portal only", "var(--warn-soft)", "var(--warn-ink)") : null,
         flag ? pill(flag.t, flag.pb, flag.pc, true) : null,
         killer ? pill(killer, "var(--danger-soft)", "var(--danger)", true) : null,
-        c.id === "contact" ? pill(screenLabel(d.screen), "var(--surface-2)", "var(--ink-2)") : null) : null);
+        c.id === "contact" ? pill(screenLabel(d.screen), "var(--surface-2)", "var(--ink-2)") : null,
+        c.id !== "rejected" && bucketOf(d) === "access" ? pill("Needs access: frontage short", "var(--gold-soft)", "var(--gold-ink)") : null,
+        c.id !== "rejected" && bucketOf(d) === "golden" ? pill("Asking above market: offer at market", "var(--info-soft)", "var(--info-ink)") : null,
+        c.id !== "rejected" && landCheck(d).s === "unknown" ? pill("Land not checked", "var(--surface-2)", "var(--ink-3)") : null) : null);
     return card;
   }
   // ---------- stage actions: the next step for each column, one click ----------
@@ -1350,6 +1439,8 @@ input[type=file]{font-size:12.5px;max-width:100%}
   function rejReason(d) {
     if (d.stage === "dead") return "Dead" + (d.deadReason ? ": " + d.deadReason : "");
     if (rejManual(d)) return d.rejectedBy ? "Rejected by " + whoName(d.rejectedBy) + (d.rejectedAt && !isNaN(new Date(d.rejectedAt)) ? " · " + new Date(d.rejectedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "") : "Rejected by hand (before names were recorded)";
+    if (bucketOf(d) === "badland") return landCheck(d).t;
+    if (bucketOf(d) === "out" && frontageShort(d) && priceHigh(d)) return "Short frontage and priced above market";
     if (rejGroup(d) === "lp") return "Frontage short on Land Portal only" + (d.lpFrontage != null && d.frontageNeeded ? ": " + Math.round(d.lpFrontage) + " of " + Math.round(d.frontageNeeded) + " ft" : "");
     return "Failed screen: " + (screenLabel(d.screen) || "unscreened");
   }
@@ -1365,6 +1456,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
   function rejGroup(d) {
     if (d.stage === "dead") return "other";
     if (rejManual(d)) return "manual";
+    if (bucketOf(d) === "badland") return "land";
     var fl = String(d.frontageListed || ""), fp = d.prep && d.prep.items && d.prep.items.frontage, src = String((fp && fp.src) || "");
     var onFrontage = d.screen === "Frontage short" || (d.screen === "Fail" && d.lpCheck === "Landlocked");
     var listingSays = /\d[\d,]*\+?\s*(ft|feet|foot|')/i.test(fl) || /\b(none|no frontage|easement|landlocked)\b/i.test(fl);
@@ -1682,7 +1774,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
     var stageRow = h("div", { className: "f stage-row" }, h("label", { "for": "move-" + d.id, text: "Stage" }), moveSel,
       S.err["deal-" + d.id] ? h("span", { className: "state err", text: S.err["deal-" + d.id] }) : null);
     if (d._orphan) body.appendChild(h("div", { className: "box" }, stageRow));
-    if (!d._orphan) body.appendChild(pipeBar(d, c));
+    if (!d._orphan) { var pb = pipeBar(d, c); pb.appendChild(landLine(d)); body.appendChild(pb); }
     if (!d._orphan) body.appendChild(offerTermsBox(d, c));
     if (!d._orphan) { var sa = stageActions(d, c); if (sa) body.appendChild(sa); }
     if (!d._orphan) body.appendChild(prepBox(d));
@@ -2183,13 +2275,16 @@ input[type=file]{font-size:12.5px;max-width:100%}
         res.reached ? "Fewest lots that reach " + res.mult + "x at " + money(res.ask) + ": " + bestTxt + " (max " + res.nMax + " lots)." :
         "No split up to " + res.nMax + " lots reaches " + res.mult + "x at " + money(res.ask) + ". Best is " + bestTxt + " at " + best.multMed.toFixed(2) + "x; offer " + kM(best.offerLow) + " to " + kM(best.offerHigh) + " to hit " + res.mult + "x." }));
     var sum = h("div", { className: "calc-sum" });
-    if (res.ask) sum.appendChild(h("div", null, h("span", { text: "Multiple at " + money(res.ask) }), h("b", { className: best.multMed < res.mult ? "neg" : "", text: best.multLow.toFixed(2) + "x to " + best.multMed.toFixed(2) + "x" }),
-      h("small", { text: "Profit " + kM(best.netLow - res.ask) + " to " + kM(best.netMed - res.ask) + " · " + bestTxt }),
+    var multHi = res.ask ? best.netHigh / res.ask : null;
+    if (res.ask) sum.appendChild(h("div", null, h("span", { text: "Multiple at " + money(res.ask) }), h("b", { className: best.multMed < res.mult ? "neg" : "", text: best.multMed.toFixed(2) + "x" }),
+      h("small", { className: "muted", text: "Range " + best.multLow.toFixed(2) + "x to " + multHi.toFixed(2) + "x (25th to 75th)" }),
+      h("small", { text: "Profit " + kM(best.netMed - res.ask) + " · " + bestTxt }),
       best.multMed < res.mult ? h("small", { className: "neg", text: "Below " + res.mult + "x: offer " + kM(best.offerLow) + " to " + kM(best.offerHigh) + " instead" }) : null,
       res.wholeVal != null && res.ask > res.wholeVal ? h("small", { className: "neg", text: "Price above market for the whole tract (" + kM(res.wholeVal) + ")" }) : null));
     else sum.appendChild(h("div", null, h("span", { text: "Offer range at " + res.mult + "x" }), h("b", { text: money(best.offerLow) + " to " + money(best.offerHigh) }),
       h("small", { text: "Profit " + kM(best.netMed - best.offerHigh) + " to " + kM(best.netMed - best.offerLow) })));
-    sum.appendChild(h("div", null, h("span", { text: "Net resale, " + (best.kind === "whole" ? "sold whole" : best.N + " lots") }), h("b", { text: money(best.netLow) + " to " + money(best.netHigh) }), h("small", { text: best.sell && best.sell.lo != null ? sellTxt(best.sell) + " to sell out" : "" })));
+    sum.appendChild(h("div", null, h("span", { text: "Net resale, " + (best.kind === "whole" ? "sold whole" : best.N + " lots") }), h("b", { text: money(best.netMed) }),
+      h("small", { className: "muted", text: "Range " + kM(best.netLow) + " to " + kM(best.netHigh) + " (25th to 75th)" }), h("small", { text: best.sell && best.sell.lo != null ? sellTxt(best.sell) + " to sell out" : "" })));
     sum.appendChild(h("div", null, h("span", { text: "Tract sold whole today" }), h("b", { text: res.wholeVal != null ? "about " + money(res.wholeVal) : "—" }), h("small", { text: res.whole.n ? kM(res.whole.med) + "/ac median" : "No sales" })));
     box.appendChild(sum);
     if (res.childAc) {
@@ -2201,9 +2296,10 @@ input[type=file]{font-size:12.5px;max-width:100%}
         var simTxt = sm.kind === "whole" ? "Sell whole (" + res.A + " ac is under 2 child parcels of " + res.childAc + " ac)" : sm.N + " child parcels of " + sm.L.toFixed(2) + " ac";
         box.appendChild(h("div", { className: "calc-sim" },
           h("b", { text: "Child parcels of at least " + res.childAc + " ac: " + simTxt + "." }),
-          h("div", { text: (res.ask ? "Multiple at " + money(res.ask) + ": " + sm.multLow.toFixed(2) + "x to " + sm.multMed.toFixed(2) + "x · " : "") +
-            "Offer at " + res.mult + "x: " + kM(sm.offerLow) + " to " + kM(sm.offerHigh) + " · Net resale " + kM(sm.netLow) + " to " + kM(sm.netHigh) +
+          h("div", { text: (res.ask ? "Multiple at asking " + sm.multMed.toFixed(2) + "x · Profit " + kM(sm.netMed - res.ask) + " · " : "") +
+            "Net resale " + kM(sm.netMed) + " · Offer at " + res.mult + "x " + kM(sm.netMed / res.mult) +
             (sm.sell && sm.sell.lo != null ? " · " + sellTxt(sm.sell) + " to sell out" : "") + " · Needs about " + simFt.toLocaleString("en-US") + " ft of frontage." }),
+          h("div", { className: "small", style: "opacity:.75", text: "Ranges (25th to 75th): net resale " + kM(sm.netLow) + " to " + kM(sm.netHigh) + ", offer " + kM(sm.netLow / res.mult) + " to " + kM(sm.netHigh / res.mult) + (res.ask ? ", profit " + kM(sm.netLow - res.ask) + " to " + kM(sm.netHigh - res.ask) : "") + "." }),
           sm.slow ? h("div", { className: "small", text: "Slower than the " + st.maxMonths + "-month sell-out cap." }) : null,
           h("div", { className: "row", style: "margin-top:6px" }, h("button", { className: "btn sm", type: "button", onclick: function () { useExit(d, sm); }, text: "Use this in Your review" }))));
       }
@@ -2220,25 +2316,35 @@ input[type=file]{font-size:12.5px;max-width:100%}
       if (x.d.n < MK_CALC_MIN_N) flags.push("thin data");
       if (x.cv > 0.6) flags.push("wide spread");
       if (x.slow) flags.push("slower than " + st.maxMonths + " mo");
-      var profit = res.ask ? [x.netLow - res.ask, x.netMed - res.ask] : [x.netMed - x.offerHigh, x.netMed - x.offerLow];
+      // Every money column: the bold number uses the median lot price; gray underneath is the 25th to 75th percentile range.
+      var offMed = x.netMed / res.mult, offLo = x.netLow / res.mult, offHi = x.netHigh / res.mult;
+      var prMed = res.ask ? x.netMed - res.ask : x.netMed - offMed, prLo = res.ask ? x.netLow - res.ask : x.netLow - offMed, prHi = res.ask ? x.netHigh - res.ask : x.netHigh - offMed;
+      var gray = function (a, b) { return h("div", { className: "sub", text: kM(a) + " to " + kM(b) }); };
       tb.appendChild(h("tr", { className: x === best ? "best" : isSim(x) ? "sim" : "" },
         h("td", null, h("b", { text: x.kind === "whole" ? "Sell whole" : x.N + " lots" }), x.kind === "whole" ? null : " x " + x.L.toFixed(x.L < 10 ? 1 : 0) + " ac",
           h("div", { className: "sub", text: sellTxt(x.sell) ? sellTxt(x.sell) + " to sell" : "" }),
           isSim(x) ? h("div", { className: "sub", style: "color:var(--gold-ink);font-weight:600", text: "Your child parcel size" }) : null,
           flags.length ? h("div", { className: "sub neg", text: flags.join(", ") }) : null),
         h("td", { className: "r", title: x.d.n + " sales, " + x.d.label }, h("b", { text: kM(x.d.med) }), h("div", { className: "sub", text: kM(x.d.p25) + " to " + kM(x.d.p75) })),
-        h("td", { className: "r", text: kM(x.netLow) + " to " + kM(x.netHigh) }),
-        h("td", { className: "r" }, h("b", { text: kM(x.offerLow) + " to " + kM(x.offerHigh) }),
-          res.ask ? h("div", { className: "sub" + (x.multMed < res.mult ? " neg" : ""), text: x.multLow.toFixed(2) + "x to " + x.multMed.toFixed(2) + "x at price" }) : null),
-        h("td", { className: "r" }, h("span", { className: profit[0] < 0 ? "neg" : "", text: kM(profit[0]) }), " to ", h("span", { className: profit[1] < 0 ? "neg" : "", text: kM(profit[1]) })),
+        h("td", { className: "r" }, h("b", { text: kM(x.netMed) }), gray(x.netLow, x.netHigh)),
+        h("td", { className: "r" }, h("b", { text: kM(offMed) }), gray(offLo, offHi),
+          res.ask ? h("div", { className: "sub" + (x.multMed < res.mult ? " neg" : ""), text: x.multMed.toFixed(2) + "x at asking" }) : null),
+        h("td", { className: "r" }, h("b", { className: prMed < 0 ? "neg" : "", text: kM(prMed) }), gray(prLo, prHi)),
         h("td", { className: "r" }, h("button", { className: "btn sm ghost", type: "button", title: "Put this offer range and lot count into Your review", onclick: function () { useExit(d, x); }, text: "Use" }))));
     });
     box.appendChild(h("div", { className: "calc-wrap" }, h("table", { className: "t calc-t" },
-      h("thead", null, h("tr", null, h("th", { text: "Exit (" + res.A + " ac)" }), h("th", { className: "r", text: "Lot $/ac" }), h("th", { className: "r", text: "Net resale" }),
-        h("th", { className: "r", text: "Offer at " + res.mult + "x" }), h("th", { className: "r", text: "Profit" }), h("th"))),
+      h("thead", null, h("tr", null, h("th", { text: "Exit (" + res.A + " ac)" }),
+        h("th", { className: "r", title: "What lots this size sold for per acre in the county over the last 12 months. Bold is the median sale; gray is the middle half of sales (25th to 75th percentile).", text: "Lot $/ac" }),
+        h("th", { className: "r", title: "Lots x lot acres x lot $/ac, minus your discount and your subdivide and sale costs.", text: "Net resale" }),
+        h("th", { className: "r", title: "Net resale divided by your target multiple: the most you can pay and still hit it.", text: "Offer at " + res.mult + "x" }),
+        h("th", { className: "r", title: res.ask ? "Net resale minus the asking price." : "Net resale minus the offer at the median.", text: res.ask ? "Profit at asking" : "Profit" }), h("th"))),
       tb)));
     if (res.rows.length > all.length - (res.wholeRow ? 1 : 0)) box.appendChild(h("p", { className: "small muted", text: "Showing " + all.filter(function (x) { return x.kind !== "whole"; }).map(function (x) { return x.N; }).join(", ") + " lots of the 2 to " + res.nMax + " allowed." }));
-    box.appendChild(h("p", { className: "small muted", text: "Same math as the CRM Markets calculator: county lot sales over the last 12 months near each lot size (widened until there are 8 sales), less your discount and costs. Offer low uses 25th-percentile prices, high uses the median. The pick is the fewest lots that reach your target multiple at the price, up to your max lots. Use copies that offer range into Your review." }));
+    box.appendChild(h("div", { className: "note", style: "margin-top:10px" },
+      h("b", { text: "How each column is made. " }),
+      "Lot $/ac: county lot sales in the last 12 months near that lot size (widened until there are at least 8 sales). Bold is the median sale; gray is the middle half of sales, from the 25th percentile (cheaper sales) to the 75th (pricier sales). ",
+      "Net resale = lots x lot acres x lot $/ac, less your " + st.discPct + "% discount and " + st.costPct + "% costs. Offer = net resale divided by " + res.mult + ". Profit = net resale minus " + (res.ask ? "the asking price" : "the offer") + ". ",
+      "Each bold number uses the median $/ac; the gray range uses the 25th and 75th. The pick is the fewest lots that reach " + res.mult + "x at the asking price. Use copies the offer (25th to median) and lot count into Your review."));
     return box;
   }
   function runCalc(d, st, key) {
