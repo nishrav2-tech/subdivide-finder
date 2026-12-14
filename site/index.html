@@ -200,6 +200,19 @@ details.aside[open]>summary::before{transform:rotate(90deg)}
 .prep-row .pe{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .prep-row .pe input{flex:1;min-width:160px}
 .prep-later{margin-top:8px}
+.pipe{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.pipe .lbl{width:100%;margin:0 0 2px}
+.pipe button{border:1px solid var(--border);background:var(--surface);color:var(--ink-2);border-radius:999px;padding:5px 11px;font:inherit;font-size:12.5px;cursor:pointer}
+.pipe button:hover{border-color:var(--ink-3);color:var(--ink)}
+.pipe button.on{background:var(--pb);color:var(--pc);border-color:transparent;font-weight:600;cursor:default}
+.pipe button.rej{margin-left:auto;color:var(--danger)}
+.pipe .arrow{color:var(--ink-3);font-size:12px}
+.listing-desc{padding:10px 20px 14px;font-size:13.5px;line-height:1.55;color:var(--ink);white-space:pre-line}
+.listing-desc .src{display:block;font-size:11.5px;color:var(--ink-3);margin-bottom:4px;text-transform:uppercase;letter-spacing:.04em}
+.listing-desc.clamp .txt{display:-webkit-box;-webkit-line-clamp:7;-webkit-box-orient:vertical;overflow:hidden}
+.listing-desc .more{background:none;border:0;padding:4px 0 0;color:var(--accent);font:inherit;font-size:12.5px;cursor:pointer;text-decoration:underline}
+.calc-t tr.sim td{background:var(--gold-soft)}
+.calc-sim{background:var(--gold-soft);color:var(--gold-ink);border-radius:var(--r-md);padding:10px 12px;font-size:13px;margin:10px 0 0}
 .calc-in{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:8px;align-items:end;margin-top:10px}
 .calc-in label.f input{min-width:0}
 .calc-sum{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0 10px}
@@ -1515,7 +1528,8 @@ input[type=file]{font-size:12.5px;max-width:100%}
     importFile(d, file, e.data.meta || {}).then(function (r) { reply({ ok: true, skipped: !!r.skipped, path: r.path }); render(); })
       .catch(function (err) { reply({ ok: false, error: (err && (err.message || err.code)) || "error" }); });
   });
-  // Photos hand-off: Claude opens this page from a Zillow or Redfin tab and posts {type:"sf-photos", id, dealId, photos[], from}.
+  // Photos hand-off: Claude opens this page from a Zillow or Redfin tab and posts {type:"sf-photos", id, dealId, photos[], from, description}.
+  // description (optional, Dec 14) is the listing's own text; it is saved as plain text in deal.listingDescription.
   // Only image URLs on the Zillow/Redfin photo hosts are kept, and only deal.photos/photosFrom/photosAt are written.
   var PHOTO_ORIGINS = { "https://www.zillow.com": 1, "https://www.redfin.com": 1 };
   window.addEventListener("message", function (e) {
@@ -1523,10 +1537,14 @@ input[type=file]{font-size:12.5px;max-width:100%}
     var reply = function (x) { try { e.source.postMessage(Object.assign({ type: "sf-photos-done", id: e.data.id }, x), e.origin); } catch (err) {} };
     var d = dealById(e.data.dealId), list = Array.isArray(e.data.photos) ? e.data.photos : [];
     var ph = []; list.forEach(function (u) { if (typeof u === "string" && PHOTO_RE.test(u) && ph.indexOf(u) < 0 && ph.length < 40) ph.push(u); });
+    var desc = typeof e.data.description === "string" ? e.data.description.replace(/<[^>]*>/g, " ").replace(/[ \t]+/g, " ").trim().slice(0, 8000) : "";
     if (!d || d._orphan || !S.db) { reply({ ok: false, error: "unknown deal" }); return; }
-    if (!ph.length) { reply({ ok: false, error: "no valid photos" }); return; }
-    S.db.doc("deals/" + d.id).update({ photos: ph, photosFrom: e.data.from === "Redfin" ? "Redfin" : "Zillow", photosAt: new Date().toISOString() })
-      .then(function () { reply({ ok: true, n: ph.length }); }).catch(function (err) { reply({ ok: false, error: (err && (err.message || err.code)) || "error" }); });
+    if (!ph.length && !desc) { reply({ ok: false, error: "no valid photos or description" }); return; }
+    var src = e.data.from === "Redfin" ? "Redfin" : "Zillow", nowIso = new Date().toISOString(), patch = {};
+    if (ph.length) { patch.photos = ph; patch.photosFrom = src; patch.photosAt = nowIso; }
+    if (desc) { patch.listingDescription = desc; patch.listingDescriptionFrom = src; patch.listingDescriptionAt = nowIso; }
+    S.db.doc("deals/" + d.id).update(patch)
+      .then(function () { reply({ ok: true, n: ph.length, desc: desc.length }); }).catch(function (err) { reply({ ok: false, error: (err && (err.message || err.code)) || "error" }); });
   });
   function openFile(f, key) {
     var store = storage(); if (!store) return;
@@ -1555,19 +1573,29 @@ input[type=file]{font-size:12.5px;max-width:100%}
   // Listing photos (deal.photos, saved by Claude from Zillow or Redfin) for a quick look. Land Portal stays one click away.
   var PHOTO_RE = /^https:\/\/(photos\.zillowstatic\.com|ssl\.cdn-redfin\.com)\/[A-Za-z0-9_\-.\/]+\.(jpe?g|webp|png)$/;
   function dealPhotos(d) { return (d.photos || []).filter(function (u) { return typeof u === "string" && PHOTO_RE.test(u); }); }
+  // Listing description from Zillow or Redfin (deal.listingDescription), shown under the photos so it can be read without leaving.
+  function listingDesc(d) {
+    var t = String(d.listingDescription || d.description || "").trim();
+    if (!t) return h("div", { className: "listing-desc" }, h("span", { className: "src", text: "Listing description" }), h("span", { className: "small muted", text: "Not saved yet. Claude adds it on the next check; the Zillow link above has it too." }));
+    var key = "desc-" + d.id, open = !!S.open[key], long = t.length > 650;
+    return h("div", { className: "listing-desc" + (long && !open ? " clamp" : "") },
+      h("span", { className: "src", text: "Listing description" + (d.listingDescription ? " · " + (d.listingDescriptionFrom || "Zillow") : " · summary") }),
+      h("div", { className: "txt", text: t }),
+      long ? h("button", { className: "more", type: "button", onclick: function () { S.open[key] = !open; render(); }, text: open ? "Show less" : "Show the full description" }) : null);
+  }
   function photoStrip(d) {
     var ph = dealPhotos(d), url = d.links && d.links.landportal;
     var lp = url ? h("span", { className: "lp-actions" },
       h("button", { className: "btn sm ghost", type: "button", onclick: function () { openLpWindow(url); }, text: lpWindowOpen() ? "Show in Land Portal window" : "Land Portal window" })) : null;
     if (!ph.length) return h("div", { className: "dr-map" }, h("div", { className: "map-foot row" },
-      h("span", { className: "small muted", text: "No listing photos saved yet. Claude adds them on the next check; until then use the Zillow or Redfin link above." }), lp));
+      h("span", { className: "small muted", text: "No listing photos saved yet. Claude adds them on the next check; until then use the Zillow or Redfin link above." }), lp), listingDesc(d));
     var strip = h("div", { className: "ph-strip", role: "list", "aria-label": "Listing photos" });
     ph.forEach(function (u, i) {
       strip.appendChild(h("button", { type: "button", role: "listitem", "aria-label": "Open photo " + (i + 1) + " of " + ph.length, onclick: function () { S.photoView = { id: d.id, i: i }; render(); } },
         h("img", { src: u, alt: "Listing photo " + (i + 1) + " of " + d.address, loading: i < 4 ? "eager" : "lazy", referrerpolicy: "no-referrer" })));
     });
     return h("div", { className: "dr-map" }, strip, h("div", { className: "map-foot row" },
-      h("span", { className: "small muted", text: ph.length + " photo" + (ph.length === 1 ? "" : "s") + " from " + (d.photosFrom || "the listing") + ". Click one to enlarge." }), lp));
+      h("span", { className: "small muted", text: ph.length + " photo" + (ph.length === 1 ? "" : "s") + " from " + (d.photosFrom || "the listing") + ". Click one to enlarge." }), lp), listingDesc(d));
   }
   function photoBox() {
     var v = S.photoView; if (!v) return null;
@@ -1588,6 +1616,22 @@ input[type=file]{font-size:12.5px;max-width:100%}
     var w = Math.min(1280, screen.availWidth - 80), hgt = Math.min(900, screen.availHeight - 80);
     S.lpWin = window.open(url, "sf-landportal", "popup=yes,width=" + w + ",height=" + hgt + ",left=40,top=40");
     S.lpUrl = url; render();
+  }
+  // Move the deal along the pipeline from inside its window: one button per column, current one filled.
+  function pipeBar(d, c) {
+    var steps = COLS.filter(function (x) { return x.id !== "rejected"; });
+    var i = steps.indexOf(c), bar = h("div", { className: "box pipe", role: "group", "aria-label": "Move this property" }, h("span", { className: "lbl", text: "Pipeline · click a stage to move it" }));
+    steps.forEach(function (x, k) {
+      if (k) bar.appendChild(h("span", { className: "arrow", "aria-hidden": "true", text: "›" }));
+      bar.appendChild(h("button", { type: "button", className: x === c ? "on" : "", style: "--pb:" + x.pb + ";--pc:" + x.pc, "aria-pressed": x === c ? "true" : "false",
+        title: x.hint, onclick: x === c ? null : function () { moveTo(d, x.id); }, text: x.label }));
+    });
+    var rej = CMAP.rejected;
+    bar.appendChild(h("button", { type: "button", className: "rej" + (c === rej ? " on" : ""), style: "--pb:" + rej.pb + ";--pc:" + rej.pc, "aria-pressed": c === rej ? "true" : "false",
+      onclick: c === rej ? null : function () { moveTo(d, "rejected"); }, text: c === rej ? "Rejected" : "Reject" }));
+    if (i >= 0 && i < steps.length - 1) bar.appendChild(h("div", { className: "small muted", style: "width:100%;margin-top:4px", text: "Next: " + steps[i + 1].label }));
+    if (S.err["deal-" + d.id]) bar.appendChild(h("span", { className: "state err", text: S.err["deal-" + d.id] }));
+    return bar;
   }
   function drawerParts(d, r) {
     var c = CMAP[colFor(d)], flag = dealFlag(d), threads = outreachForDeal(d);
@@ -1610,6 +1654,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
     var stageRow = h("div", { className: "f stage-row" }, h("label", { "for": "move-" + d.id, text: "Stage" }), moveSel,
       S.err["deal-" + d.id] ? h("span", { className: "state err", text: S.err["deal-" + d.id] }) : null);
     if (d._orphan) body.appendChild(h("div", { className: "box" }, stageRow));
+    if (!d._orphan) body.appendChild(pipeBar(d, c));
     if (!d._orphan) body.appendChild(offerTermsBox(d, c));
     if (!d._orphan) { var sa = stageActions(d, c); if (sa) body.appendChild(sa); }
     if (!d._orphan) body.appendChild(prepBox(d));
@@ -1617,21 +1662,16 @@ input[type=file]{font-size:12.5px;max-width:100%}
     if (!d._orphan) body.appendChild(uwSheetBox(d, r));
     if (!d._orphan) body.appendChild(h("div", { className: "box" }, reviewEditor(d, stageRow)));
     if (!d._orphan) body.appendChild(h("div", { className: "box" }, h("span", { className: "lbl", text: "The numbers" }), h("div", { className: "figs" },
+      fig("Asking", d.asking ? money(d.asking) + (d.ppa ? " (" + money(d.ppa) + "/ac)" : "") : ""),
       fig("2x offer range", d.offerHigh ? money(d.offerLow) + " to " + money(d.offerHigh) : ""),
-      fig("Asking vs 2x high", pct(d.askVsHigh)),
-      fig("CRM whole-tract value", money(d.crmValue)),
-      fig("Split", d.splitLots ? d.splitLots + " lots of ~" + d.lotSize + " ac" : ""),
-      fig("CRM multiple", d.crmLow ? d.crmLow + "x to " + d.crmHigh + "x" : ""),
+      fig("Asking vs 2x high", d.askVsHigh != null ? (d.askVsHigh > 0 ? pct(d.askVsHigh) + " above" : pct(-d.askVsHigh) + " below") + (d.dealClass ? " · " + d.dealClass : "") : (d.dealClass || "")),
+      fig("Split used", d.splitLots ? (d.splitLots === 1 ? "Sell whole" : d.splitLots + " lots of ~" + d.lotSize + " ac") : ""),
+      fig("Multiple at asking", d.crmLow ? d.crmLow + "x to " + d.crmHigh + "x" : ""),
       fig("Months to sell out", d.months || ""),
-      fig("Frontage needed", d.frontageNeeded ? d.frontageNeeded + " ft" : ""),
+      fig("Resale value (CRM)", money(d.crmValue)),
+      fig("Frontage needed", d.frontageNeeded ? Number(d.frontageNeeded).toLocaleString("en-US") + " ft" : ""),
       fig("Frontage listed", d.frontageListed || ""),
-      fig("APN", d.apn || ""),
-      fig("Land Portal parcel", d.lpParcel ? d.lpParcel + (d.lpAcres ? " · " + d.lpAcres + " ac" : "") : ""),
-      fig("LP frontage", d.lpFrontage != null ? Math.round(d.lpFrontage) + " ft" + (d.lpCheck ? " · " + d.lpCheck : "") : ""),
-      fig("Landlocked", d.lpLandlocked || ""),
-      fig("LP match", d.lpMatch || ""),
-      fig("Days on market", d.days != null ? d.days : ""),
-      fig("Deal class", d.dealClass || ""))));
+      fig("Days on market", d.days != null ? d.days : ""))));
     if (!d._orphan) body.appendChild(exitCalcBox(d, r));
     if (!d._orphan) body.appendChild(filesBox(d));
     if (d.agent || d.notes) body.appendChild(h("div", { className: "box" }, h("span", { className: "lbl", text: "Listing agent" }),
@@ -2029,7 +2069,14 @@ input[type=file]{font-size:12.5px;max-width:100%}
       if (!best) rows.forEach(function (x) { if (!best || x.multMed > best.multMed) best = x; });
     } else rows.forEach(function (x) { if (!best || x.offerHigh > best.offerHigh) best = x; });
     if (!best) best = wholeRow;
-    return { A: A, ask: ask, whole: whole, wholeVal: wholeVal, rows: rows, wholeRow: wholeRow, mult: mult, best: best, reached: reached, nMax: nMax, per10: per10 };
+    // Child parcel simulator (Dec 14): split into as many lots as fit at the chosen size or bigger, ignoring max lots,
+    // e.g. to match a state exemption. Same math as every other row.
+    var sim = null, ca = +cfg.childAc;
+    if (ca > 0 && ca <= A) {
+      var sN = Math.max(1, Math.floor(A / ca + 1e-9)), sL = A / sN, sd = sN === 1 ? whole : mkPpaNear(p, sL);
+      if (sd.n) { sim = mk(sN, sL, sd, sN === 1 ? "whole" : "split"); sim.slow = !!(cfg.maxMonths && sim.sell && sim.sell.lo != null && sim.sell.lo > cfg.maxMonths); }
+    }
+    return { A: A, ask: ask, whole: whole, wholeVal: wholeVal, rows: rows, wholeRow: wholeRow, mult: mult, best: best, reached: reached, nMax: nMax, per10: per10, sim: sim, childAc: ca > 0 ? ca : null };
   }
   function calcCfg(d, r) {
     var c = (r && r.criteria) || ((S.settings.criteria || {}).criteria) || {};
@@ -2039,6 +2086,8 @@ input[type=file]{font-size:12.5px;max-width:100%}
     // Max lots is a plain number here. It starts from the search filter (max lots per 10 acres, scaled to this tract).
     var p10 = +saved.maxLotsPer10 > 0 ? +saved.maxLotsPer10 : (+c.maxLotsPer10 > 0 ? +c.maxLotsPer10 : 4);
     o.maxLots = +saved.maxLots > 0 ? +saved.maxLots : Math.max(2, Math.floor((+o.acres || 0) * p10 / 10 + 1e-9));
+    o.childAc = +saved.childAc > 0 ? +saved.childAc : "";
+    o.frontageMin = +c.frontageMin > 0 ? +c.frontageMin : 50; o.frontagePerAcre = +c.frontagePerAcre > 0 ? +c.frontagePerAcre : 20;
     return o;
   }
   var kM = function (v) { return (v < 0 ? "-" : "") + compact(Math.abs(v)); };
@@ -2066,13 +2115,14 @@ input[type=file]{font-size:12.5px;max-width:100%}
       num("costPct", "Costs %", { step: "0.5", min: "0", max: "90", title: "Survey, split, closing and sales commissions as a share of resale" }),
       num("mult", "Target multiple", { step: "0.1", min: "1" }),
       num("maxLots", "Max lots", { step: "1", min: "2", max: "200", title: "Most lots to split this tract into" }),
+      num("childAc", "Child parcel (ac)", { step: "0.1", min: "0", placeholder: "optional", title: "Simulate child parcels of at least this many acres, e.g. to match a state exemption. Leave blank for the normal pick." }),
       h("button", { className: "btn primary", type: "button", onclick: function () { runCalc(d, st, key); }, text: "Calculate" })));
     if (!fips) { box.appendChild(h("p", { className: "small muted", text: "Couldn't match " + (d.county || "this county") + " to the CRM's county list." })); return box; }
     loadMk(fips);
     var row = S.mk[fips];
     if (row === "loading" || row === undefined) { box.appendChild(h("p", { className: "small muted", text: "Loading " + d.county + " County lot sales…" })); return box; }
     if (!row) { box.appendChild(h("p", { className: "small muted", text: "No lot sales pulled for " + d.county + " County yet. Pull price per acre for it on the CRM Markets tab, then reopen this property." })); return box; }
-    var res = mkCalcRows(row, { acres: +st.acres, ask: +st.ask, discPct: +st.discPct, costPct: +st.costPct, mult: +st.mult || 2, maxLots: +st.maxLots || 0, maxMonths: +st.maxMonths || 36 });
+    var res = mkCalcRows(row, { acres: +st.acres, ask: +st.ask, discPct: +st.discPct, costPct: +st.costPct, mult: +st.mult || 2, maxLots: +st.maxLots || 0, maxMonths: +st.maxMonths || 36, childAc: +st.childAc || 0 });
     if (!res) { box.appendChild(h("p", { className: "small muted", text: "Enter the tract acres and press Calculate." })); return box; }
     if (!res.rows.length && !res.wholeRow) { box.appendChild(h("p", { className: "small muted", text: "No split options for " + res.A + " acres with a max of " + res.nMax + " lots." })); return box; }
     var best = res.best;
@@ -2091,10 +2141,28 @@ input[type=file]{font-size:12.5px;max-width:100%}
     sum.appendChild(h("div", null, h("span", { text: "Net resale, " + (best.kind === "whole" ? "sold whole" : best.N + " lots") }), h("b", { text: money(best.netLow) + " to " + money(best.netHigh) }), h("small", { text: best.sell && best.sell.lo != null ? sellTxt(best.sell) + " to sell out" : "" })));
     sum.appendChild(h("div", null, h("span", { text: "Tract sold whole today" }), h("b", { text: res.wholeVal != null ? "about " + money(res.wholeVal) : "—" }), h("small", { text: res.whole.n ? kM(res.whole.med) + "/ac median" : "No sales" })));
     box.appendChild(sum);
+    if (res.childAc) {
+      var sm = res.sim;
+      if (!sm) box.appendChild(h("div", { className: "calc-sim", text: "Child parcels of " + res.childAc + " ac don't fit this " + res.A + " ac tract" + (res.childAc > res.A ? "." : ", or there are no county lot sales near that size.") }));
+      else {
+        var fm = +st.frontageMin || 50, fpa = +st.frontagePerAcre || 20;
+        var simFt = sm.kind === "whole" ? fm : Math.round(sm.N * Math.max(fm, fpa * sm.L));
+        var simTxt = sm.kind === "whole" ? "Sell whole (" + res.A + " ac is under 2 child parcels of " + res.childAc + " ac)" : sm.N + " child parcels of " + sm.L.toFixed(2) + " ac";
+        box.appendChild(h("div", { className: "calc-sim" },
+          h("b", { text: "Child parcels of at least " + res.childAc + " ac: " + simTxt + "." }),
+          h("div", { text: (res.ask ? "Multiple at " + money(res.ask) + ": " + sm.multLow.toFixed(2) + "x to " + sm.multMed.toFixed(2) + "x · " : "") +
+            "Offer at " + res.mult + "x: " + kM(sm.offerLow) + " to " + kM(sm.offerHigh) + " · Net resale " + kM(sm.netLow) + " to " + kM(sm.netHigh) +
+            (sm.sell && sm.sell.lo != null ? " · " + sellTxt(sm.sell) + " to sell out" : "") + " · Needs about " + simFt.toLocaleString("en-US") + " ft of frontage." }),
+          sm.slow ? h("div", { className: "small", text: "Slower than the " + st.maxMonths + "-month sell-out cap." }) : null,
+          h("div", { className: "row", style: "margin-top:6px" }, h("button", { className: "btn sm", type: "button", onclick: function () { useExit(d, sm); }, text: "Use this in Your review" }))));
+      }
+    }
     var tb = h("tbody");
     // Show the lot counts around the pick (fewest first), at most 12 rows, plus selling whole.
     var bi = res.rows.indexOf(best), end = Math.min(res.rows.length, Math.max(bi, 0) + 4), start = Math.max(0, end - 12);
     var all = res.rows.slice(start, end); if (res.wholeRow) all.push(res.wholeRow);
+    var isSim = function (x) { return res.sim && x.kind === res.sim.kind && x.N === res.sim.N; };
+    if (res.sim && !all.some(isSim)) all.push(res.sim);
     all.forEach(function (x) {
       var flags = [];
       if (x.capped) flags.push(x.offerLow > res.wholeVal ? "above market value" : "top end above market");
@@ -2102,9 +2170,10 @@ input[type=file]{font-size:12.5px;max-width:100%}
       if (x.cv > 0.6) flags.push("wide spread");
       if (x.slow) flags.push("slower than " + st.maxMonths + " mo");
       var profit = res.ask ? [x.netLow - res.ask, x.netMed - res.ask] : [x.netMed - x.offerHigh, x.netMed - x.offerLow];
-      tb.appendChild(h("tr", { className: x === best ? "best" : "" },
+      tb.appendChild(h("tr", { className: x === best ? "best" : isSim(x) ? "sim" : "" },
         h("td", null, h("b", { text: x.kind === "whole" ? "Sell whole" : x.N + " lots" }), x.kind === "whole" ? null : " x " + x.L.toFixed(x.L < 10 ? 1 : 0) + " ac",
           h("div", { className: "sub", text: sellTxt(x.sell) ? sellTxt(x.sell) + " to sell" : "" }),
+          isSim(x) ? h("div", { className: "sub", style: "color:var(--gold-ink);font-weight:600", text: "Your child parcel size" }) : null,
           flags.length ? h("div", { className: "sub neg", text: flags.join(", ") }) : null),
         h("td", { className: "r", title: x.d.n + " sales, " + x.d.label }, h("b", { text: kM(x.d.med) }), h("div", { className: "sub", text: kM(x.d.p25) + " to " + kM(x.d.p75) })),
         h("td", { className: "r", text: kM(x.netLow) + " to " + kM(x.netHigh) }),
@@ -2123,7 +2192,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
   }
   function runCalc(d, st, key) {
     var n = function (v, def) { var x = parseFloat(v); return isFinite(x) ? x : def; };
-    var cfg = { acres: n(st.acres, ""), ask: n(st.ask, ""), discPct: Math.min(90, Math.max(0, n(st.discPct, 0))), costPct: Math.min(90, Math.max(0, n(st.costPct, 0))), mult: Math.max(1, n(st.mult, 2)), maxLots: Math.min(200, Math.max(2, Math.round(n(st.maxLots, 4)))), maxMonths: n(st.maxMonths, 36) };
+    var cfg = { acres: n(st.acres, ""), ask: n(st.ask, ""), discPct: Math.min(90, Math.max(0, n(st.discPct, 0))), costPct: Math.min(90, Math.max(0, n(st.costPct, 0))), mult: Math.max(1, n(st.mult, 2)), maxLots: Math.min(200, Math.max(2, Math.round(n(st.maxLots, 4)))), maxMonths: n(st.maxMonths, 36), childAc: n(st.childAc, 0) > 0 ? n(st.childAc, 0) : "" };
     Object.assign(st, cfg);
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     d.calc = cfg; updateDeal(d, { calc: cfg }); render();
