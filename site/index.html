@@ -444,6 +444,34 @@ input[type=file]{font-size:12.5px;max-width:100%}
     "Thank you,",
     "Jay"
   ].join("\n");
+  // Email templates (Dec 14): clicking one fills a real, editable draft right away (no waiting for Claude).
+  // [bracketed] spots are filled from the deal; anything unknown stays in brackets for you to fill in.
+  var TEMPLATES = [
+    { id: "standard", kinds: ["first"], label: "Standard first email", body: TEMPLATE },
+    { id: "short", kinds: ["first", "reply"], label: "Short: parcel number and frontage", body: [
+      "Good [morning/afternoon] [Agent first name],", "",
+      "I'm interested in your listing at [Property Address]. Do you have the parcel number or APN, and do you know how many feet of public road frontage the tract has? If there's a survey, could you send that over as well?", "",
+      "Feel free to text or call me at my work number, " + PHONE + ".", "", "Thank you,", "Jay"].join("\n") },
+    { id: "followup", kinds: ["reply"], label: "Follow-up", body: [
+      "Good [morning/afternoon] [Agent first name],", "",
+      "I wanted to follow up on my email about [Property Address]. Have you had a chance to look at my questions? Even just the parcel number and the road frontage would help us move forward quickly.", "",
+      "Feel free to text or call me at my work number, " + PHONE + ".", "", "Thank you,", "Jay"].join("\n") },
+    { id: "thanks", kinds: ["reply"], label: "Thanks, we're reviewing", body: [
+      "Good [morning/afternoon] [Agent first name],", "",
+      "Thank you for sending that over, I really appreciate it. We're reviewing everything now and I'll be back in touch shortly.", "",
+      "Thank you,", "Jay"].join("\n") }
+  ];
+  function partOfDay() { var hr = +new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", hour: "numeric", hour12: false }).format(new Date()) % 24; return hr < 12 ? "morning" : "afternoon"; }
+  function fillTemplate(body, d, o) {
+    var agent = (d && d.agent && d.agent.name) || (o && o.agent) || "";
+    var first = String(agent).trim().split(/\s+/)[0] || "";
+    var addr = String((d && d.address) || (o && o.property) || "").trim();
+    var county = (d && d.county) || (o && o.county) || "";
+    return body.replace(/\[morning\/afternoon\]/g, partOfDay())
+      .replace(/\[Agent first name\]/g, first || "[Agent first name]")
+      .replace(/\[Property Address\]/g, addr || "[Property Address]")
+      .replace(/\[County\]/g, county || "[County]");
+  }
 
   var S = {
     db: null, mcp: null, sample: null, dbState: "loading", dbError: null,
@@ -1787,7 +1815,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
     return o.weekday === "Sat" || o.weekday === "Sun" || hr < 7 || hr >= cut;
   }
   // Returns { button, extra } for a draft the signed-in person may send, or null when they can't.
-  function sendControls(id, idea, o, key, getBody) {
+  function sendControls(id, idea, o, key, getBody, prep) {
     var g = S.gm.data;
     if (!g || !g.canSend) return null;
     var owner = g.role === "owner";
@@ -1816,7 +1844,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
     var button = h("button", { className: "btn primary", type: "button", disabled: busy ? true : null, text: busy ? "Sending…" : "Send now", onclick: function () {
       var body = getBody();
       S.gm.busy["send-" + id] = true; S.sendMsg[id] = null; render();
-      SF_GMAIL().send({ ideaId: id, from: S.local[sk], body: body }).then(function (r) {
+      Promise.resolve(prep ? prep() : null).then(function () { return SF_GMAIL().send({ ideaId: id, from: S.local[sk], body: body }); }).then(function (r) {
         S.sendMsg[id] = { ok: true, text: "Sent from " + r.from + "." + (r.warning ? " " + r.warning : "") };
         delete S.local[key];
       }, function (e) {
@@ -1915,6 +1943,19 @@ input[type=file]{font-size:12.5px;max-width:100%}
       S.err[key] = null;
       setIdea(id, Object.assign({}, base, idea.offer && idea.state !== "sent" ? { offer: idea.offer } : {}, { state: "waiting", instruction: text, instructionAt: now(), history: (idea.history || []).concat(idea.state === "sent" ? [{ instruction: idea.instruction, sentAt: idea.sentAt }] : []).slice(-10) }));
     };
+    var useTemplate = function (t) {
+      var lastIn = o ? inboundOf(o).slice(-1)[0] : null;
+      var to = kind === "first" ? (d && d.agent && d.agent.email ? [d.agent.email] : []) : (lastIn && lastIn.from ? [lastIn.from] : ((o && o.to) || []));
+      var subject = kind === "first" ? ((d && d.address) || "") : (o && o.subject ? (/^re:/i.test(o.subject) ? o.subject : "Re: " + o.subject) : "");
+      delete S.local[key];
+      setIdea(id, Object.assign({}, base, { state: "draft", template: t.id, instruction: "Template: " + t.label, instructionAt: now(), draftedAt: now(), draftedBy: S.me || "",
+        draft: { to: to, cc: [], subject: subject, body: fillTemplate(t.body, d, o) }, history: idea.history || [] }));
+    };
+    var templateRow = function (title) {
+      var ts = TEMPLATES.filter(function (t) { return t.kinds.indexOf(kind) >= 0; });
+      return h("div", { className: "row", style: "margin:6px 0" }, h("span", { className: "small muted", text: title }),
+        ts.map(function (t) { return h("button", { className: "btn sm", type: "button", onclick: function () { useTemplate(t); }, text: t.label }); }));
+    };
     var wrap = h("div", { className: "compose", id: key });
     wrap.appendChild(h("div", { className: "lbl", text: kind === "first" ? "First email to the agent" : "Next email in this thread" }));
     var state = idea.state;
@@ -1927,20 +1968,30 @@ input[type=file]{font-size:12.5px;max-width:100%}
     } else if (state === "draft" && idea.draft) {
       var dr = idea.draft;
       if (st.body == null) st.body = dr.body || "";
-      wrap.appendChild(h("div", { className: "small muted", text: "Claude wrote this " + fmtDT(idea.draftedAt) + " from your instruction: \"" + (idea.instruction || "") + "\"" }));
-      wrap.appendChild(h("div", { className: "small", text: "To " + (dr.to || []).join(", ") + ((dr.cc && dr.cc.length) ? " · cc " + dr.cc.join(", ") : "") + (dr.subject ? " · " + dr.subject : "") }));
+      if (st.to == null) st.to = (dr.to || []).join(", ");
+      if (st.subject == null) st.subject = dr.subject || "";
+      var tpl = TEMPLATES.filter(function (t) { return t.id === idea.template; })[0];
+      wrap.appendChild(h("div", { className: "small muted", text: tpl ? "From your \"" + tpl.label + "\" template. Edit anything below before you send." : "Claude wrote this " + fmtDT(idea.draftedAt) + " from your instruction: \"" + (idea.instruction || "") + "\"" }));
+      wrap.appendChild(h("div", { className: "grid2", style: "gap:8px" },
+        h("label", { className: "f" }, "To", h("input", { id: key + "-to", type: "text", value: st.to, placeholder: "agent@example.com", oninput: function (e) { st.to = e.target.value; } })),
+        h("label", { className: "f" }, "Subject", h("input", { id: key + "-subj", type: "text", value: st.subject, placeholder: kind === "reply" ? "Re: (same as the thread)" : "Subject", oninput: function (e) { st.subject = e.target.value; } }))));
+      if (dr.cc && dr.cc.length) wrap.appendChild(h("div", { className: "small muted", text: "cc " + dr.cc.join(", ") }));
+      if (!String(st.to || "").trim()) wrap.appendChild(h("div", { className: "small", style: "color:var(--warn-ink)", text: "No agent email on file. Type it in the To box (Claude can look it up if you approve instead)." }));
+      if (/\[[^\]]+\]/.test(st.body)) wrap.appendChild(h("div", { className: "small", style: "color:var(--warn-ink)", text: "Fill in the [bracketed] spots before sending." }));
+      var draftNow = function () { return Object.assign({}, dr, { to: String(st.to || "").split(/[,;\s]+/).filter(Boolean), subject: String(st.subject || "").trim(), body: st.body }); };
       var ta = h("textarea", { id: key + "-body", rows: "12", "aria-label": "Draft email", oninput: function (e) { st.body = e.target.value; } });
       ta.value = st.body;
       wrap.appendChild(ta);
       if (st.editing) wrap.appendChild(instructionEditor(key, st, idea.instruction, "Redraft with this", saveInstruction, function () { st.editing = false; render(); }));
       else {
-        var sc = sendControls(id, idea, o, key, function () { return st.body; });
+        var sc = sendControls(id, idea, o, key, function () { return st.body; }, function () { return S.db.doc("ideas/" + id).set(Object.assign({}, idea, base, { draft: draftNow() })); });
         wrap.appendChild(h("div", { className: "row" },
           sc ? sc.button : null,
-          h("button", { className: sc && sc.button ? "btn" : "btn primary", type: "button", onclick: function () { save({ state: "approved", approvedAt: now(), draft: Object.assign({}, dr, { body: st.body }) }); }, text: sc ? "Approve for Claude to send" : "Approve and send" }),
+          h("button", { className: sc && sc.button ? "btn" : "btn primary", type: "button", onclick: function () { save({ state: "approved", approvedAt: now(), draft: draftNow() }); }, text: sc ? "Approve for Claude to send" : "Approve and send" }),
           h("button", { className: "btn", type: "button", onclick: function () { st.editing = true; st.instr = idea.instruction || ""; render(); }, text: "Change instructions" }),
           h("button", { className: "btn ghost", type: "button", onclick: function () { setIdea(id, null); }, text: "Discard" })));
         if (sc) wrap.appendChild(sc.extra);
+        wrap.appendChild(templateRow("Start over from a template:"));
         wrap.appendChild(h("div", { className: "state", text: sc && sc.button ? "Send now sends it right away. Approve leaves it for Claude's next check (" + nextCheck() + "). Edits above are what gets sent." : "Sends on the next check (" + nextCheck() + "), inside your send hours. Edits above are what gets sent." }));
       }
     } else if (state === "approved") {
@@ -1961,10 +2012,10 @@ input[type=file]{font-size:12.5px;max-width:100%}
       if (state === "done") wrap.appendChild(h("div", { className: "row" }, h("span", { className: "state", text: "Marked no reply needed." }), h("button", { className: "btn sm ghost", type: "button", onclick: function () { setIdea(id, null); }, text: "Reopen" })));
       if (!st.instr && state === "held") st.instr = idea.instruction || "";
       var noEmail = kind === "first" && d && !(d.agent && d.agent.email);
-      if (noEmail) wrap.appendChild(h("div", { className: "small muted", text: "No agent email on file. Claude looks it up before drafting, and uses the Redfin or Zillow request form if none exists." }));
+      if (noEmail) wrap.appendChild(h("div", { className: "small muted", text: "No agent email on file. Type it into the To box after picking a template, or leave it to Claude, who looks it up before drafting." }));
+      wrap.appendChild(templateRow("Templates (shows the email right away):"));
+      wrap.appendChild(h("div", { className: "small muted", style: "margin-top:4px", text: "Or tell Claude what to write and it drafts it on the next check:" }));
       wrap.appendChild(instructionEditor(key, st, null, "Save instruction", saveInstruction, null,
-        kind === "first" ? h("button", { className: "btn sm", type: "button", onclick: function () { saveInstruction(PRESETS.first); }, text: "Use the standard first email" }) : null,
-        kind === "reply" && o && !inboundOf(o).length ? h("button", { className: "btn sm", type: "button", onclick: function () { saveInstruction(PRESETS.followup); }, text: "Send a follow-up" }) : null,
         kind === "reply" && state !== "done" ? h("button", { className: "btn sm ghost", type: "button", onclick: function () { setIdea(id, Object.assign({}, base, { state: "done", savedAt: now(), instruction: idea.instruction || "" })); }, text: "No reply needed" }) : null));
     }
     if (S.err[key]) wrap.appendChild(h("div", { className: "state err", text: S.err[key] }));
