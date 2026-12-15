@@ -130,6 +130,18 @@ table.t .r{text-align:right;font-variant-numeric:tabular-nums}
 .board-bar{display:flex;gap:10px;align-items:center;margin:32px 0 12px;flex-wrap:wrap}
 .board-bar h2.sec{margin:0}
 .board-bar input{max-width:280px;margin-left:auto}
+.bf{border:1px solid var(--border);background:var(--surface);border-radius:12px;padding:10px 12px;margin:0 0 12px;display:grid;gap:8px}
+.bf-row{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center}
+.bf-l{font-size:12px;font-weight:700;color:var(--ink-3);text-transform:uppercase;letter-spacing:.04em;margin-right:2px}
+.bf-g{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.fchip{border:1px solid var(--border-strong);background:var(--surface);color:var(--ink-2);border-radius:999px;padding:4px 11px;font-size:12.5px;font-weight:600;cursor:pointer}
+.fchip:hover{border-color:var(--accent)}
+.fchip.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.bf input[type=number]{width:74px;padding:4px 6px;font-size:13px}
+.bf select{padding:4px 6px;font-size:13px;width:auto}
+.bf details summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--ink-2)}
+.bf .more{display:flex;flex-wrap:wrap;gap:8px 16px;margin-top:8px;align-items:center}
+.bf .n-shown{font-size:12.5px;color:var(--ink-3);margin-left:auto}
 .board{display:grid;grid-template-columns:repeat(6,minmax(190px,1fr));gap:12px;overflow-x:auto;padding-bottom:8px}
 .col{background:var(--surface-2);border-radius:var(--r-lg);padding:10px;display:flex;flex-direction:column;gap:8px;min-height:140px}
 .col-head{display:flex;align-items:center;gap:8px;padding:4px 4px 2px}
@@ -747,7 +759,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
   // Frontage: best known road frontage vs what the split needs (A clears, B at least half, C under half or landlocked).
   // Resale speed: months to sell out the split (A 12 or less, B up to 24, C longer).
   function ftNum(t) { var m = String(t || "").replace(/,/g, "").match(/(\d+(?:\.\d+)?)\s*\+?\s*(ft|feet|foot|')/i); return m ? +m[1] : null; }
-  function scoreCard(d) {
+  function scoreData(d) {
     var r = d.runId ? runById(d.runId) : null, crit = Object.assign({}, defaultCriteria(), (r && r.criteria) || {}), lc = landCheck(d);
     var g = {}, pros = [], cons = [], pctTxt = function (x) { return Math.round(Math.abs(x) * 100) + "%"; };
     // Price
@@ -798,6 +810,10 @@ input[type=file]{font-size:12.5px;max-width:100%}
     var avg = ls.length ? ls.reduce(function (a, b) { return a + b; }, 0) / ls.length : null;
     var overall = ls.length < 2 ? "?" : avg >= 2.5 ? "A" : avg >= 1.75 ? "B" : "C";
     if (g.land.l === "C" || g.front.l === "C" && isLandlocked(d)) overall = "C";
+    return { g: g, pros: pros, cons: cons, overall: overall, graded: ls.length };
+  }
+  function scoreCard(d) {
+    var sd = scoreData(d), g = sd.g, pros = sd.pros, cons = sd.cons, overall = sd.overall, ls = { length: sd.graded };
     var tile = function (k, label) { var x = g[k]; return h("div", { className: "g g" + (x.l === "?" ? "U" : x.l) }, h("span", { className: "k", text: label }), h("span", { className: "l", text: x.l }), h("span", { className: "w", text: x.w })); };
     var box = h("div", { className: "box" }, h("div", { className: "row", style: "justify-content:space-between" },
       h("span", { className: "lbl", style: "margin:0", text: "Scorecard" }),
@@ -1288,6 +1304,119 @@ input[type=file]{font-size:12.5px;max-width:100%}
   }
 
   // ---------- One search ----------
+  // ---------- Pipeline filters (Dec 15, Jay) ----------
+  // Per search, saved in this browser. Hidden cards leave every column except Rejected (unless "Filter Rejected too").
+  function equityMult(d) {
+    if (!d.asking || !d.offerHigh) return null;
+    var rp = frontageShort(d) && !isLandlocked(d) ? roadPrice(d) : null;
+    var r = d.runId ? runById(d.runId) : null, c = Object.assign({}, defaultCriteria(), (r && r.criteria) || {});
+    var resale = +d.offerHigh * (+c.targetMultiple > 0 ? +c.targetMultiple : 2);
+    return (resale - (rp && rp.cost ? rp.cost : 0)) / d.asking;
+  }
+  function oppType(d) {
+    var b = bucketOf(d);
+    if (b === "access") return "road";
+    if (b === "golden") return "high";
+    if (b === "badland" || b === "out") return "out";
+    if (landCheck(d).s === "unknown") return "unchecked";
+    return "golden";
+  }
+  function frontState(d) {
+    var need = +d.frontageNeeded || null, have = haveFrontage(d);
+    if (isLandlocked(d) || frontageShort(d) || (have != null && need && have < need)) return "short";
+    if ((have != null && (!need || have >= need)) || d.screen === "Ready to offer") return "enough";
+    return "unknown";
+  }
+  function priceState(d) {
+    var rp = frontageShort(d) && !isLandlocked(d) ? roadPrice(d) : null;
+    if (rp && rp.on) return rp.ok == null ? "unknown" : rp.ok ? "under" : "above";
+    var av = askVs2x(d); if (av == null) return "unknown";
+    var r = d.runId ? runById(d.runId) : null, c = Object.assign({}, defaultCriteria(), (r && r.criteria) || {});
+    return av <= 0 ? "under" : av <= (+c.negotiableBand || 20) / 100 ? "band" : "above";
+  }
+  var BF_TYPES = [["golden", "Golden"], ["high", "Golden, priced high"], ["road", "Needs a road"], ["unchecked", "Land not checked"]];
+  var BF_FRONT = [["enough", "Has enough frontage"], ["short", "Short (needs a road)"], ["unknown", "Unknown"]];
+  var BF_PRICE = [["under", "Under the offer"], ["band", "Within the band"], ["above", "Above it"]];
+  var BF_GRADES = [["overall", "Overall"], ["price", "Price"], ["land", "Land"], ["front", "Frontage"], ["speed", "Resale speed"]];
+  function bfBlank() { return { types: [], front: [], price: [], minMult: "", maxNeed: "", grades: {}, minAc: "", maxAc: "", county: "", maxMonths: "", minDays: "", sort: "", rej: false, viewName: "" }; }
+  function bfLoad(id) { try { var v = JSON.parse(localStorage.getItem("sf-bf-" + id) || "null"); if (v) return Object.assign(bfBlank(), v); } catch (e) {} return bfBlank(); }
+  function bfSave(id, f) { try { localStorage.setItem("sf-bf-" + id, JSON.stringify(f)); } catch (e) {} }
+  function bfViews() { try { return JSON.parse(localStorage.getItem("sf-bf-views") || "{}") || {}; } catch (e) { return {}; } }
+  function bfSaveViews(v) { try { localStorage.setItem("sf-bf-views", JSON.stringify(v)); } catch (e) {} }
+  function bfActive(f) {
+    var n = f.types.length + f.front.length + f.price.length + Object.keys(f.grades).filter(function (k) { return f.grades[k]; }).length;
+    ["minMult", "maxNeed", "minAc", "maxAc", "county", "maxMonths", "minDays"].forEach(function (k) { if (f[k] !== "" && f[k] != null) n++; });
+    return n;
+  }
+  function bfMatch(d, f) {
+    var num = function (v) { return v !== "" && v != null && !isNaN(+v); };
+    if (f.types.length && f.types.indexOf(oppType(d)) < 0) return false;
+    if (f.front.length && f.front.indexOf(frontState(d)) < 0) return false;
+    if (f.price.length && f.price.indexOf(priceState(d)) < 0) return false;
+    if (num(f.minMult)) { var m = equityMult(d); if (m == null || m < +f.minMult) return false; }
+    if (num(f.maxNeed) && d.frontageNeeded && +d.frontageNeeded > +f.maxNeed) return false;
+    var gk = Object.keys(f.grades).filter(function (k) { return f.grades[k]; });
+    if (gk.length) {
+      var sd = scoreData(d);
+      for (var i = 0; i < gk.length; i++) { var l = gk[i] === "overall" ? sd.overall : sd.g[gk[i]].l; if (f.grades[gk[i]].indexOf(l) < 0) return false; }
+    }
+    if (num(f.minAc) && !(+d.acres >= +f.minAc)) return false;
+    if (num(f.maxAc) && !(+d.acres <= +f.maxAc)) return false;
+    if (f.county && d.county !== f.county) return false;
+    if (num(f.maxMonths)) { var mo = String(d.months || "").match(/(\d+)/); if (!mo || +mo[1] > +f.maxMonths) return false; }
+    if (num(f.minDays) && !(+d.days >= +f.minDays)) return false;
+    return true;
+  }
+  var BF_SORTS = [["", "Default order"], ["mult", "Multiple, high to low"], ["ask", "Asking, low to high"], ["days", "Days on market, longest first"]];
+  function bfSorter(k) {
+    if (k === "mult") return function (a, b) { var x = equityMult(a), y = equityMult(b); return (y == null ? -1 : y) - (x == null ? -1 : x); };
+    if (k === "ask") return function (a, b) { return (+a.asking || 1e12) - (+b.asking || 1e12); };
+    if (k === "days") return function (a, b) { return (+b.days || -1) - (+a.days || -1); };
+    return null;
+  }
+  function boardFilters(r, f, ds, shown, total) {
+    var set = function () { bfSave(r.id, f); render(); };
+    var tog = function (arr, v) { var i = arr.indexOf(v); if (i < 0) arr.push(v); else arr.splice(i, 1); set(); };
+    var chips = function (arr, opts, idp) { return h("div", { className: "bf-g" }, opts.map(function (o) {
+      return h("button", { type: "button", id: idp + o[0], className: "fchip" + (arr.indexOf(o[0]) >= 0 ? " on" : ""), "aria-pressed": String(arr.indexOf(o[0]) >= 0), onclick: function () { tog(arr, o[0]); }, text: o[1] }); })); };
+    var numIn = function (k, ph, step) { return h("input", { type: "number", step: step || "any", min: "0", id: "bf-" + r.id + "-" + k, placeholder: ph || "any", value: f[k] === "" ? "" : String(f[k]), oninput: function (e) { f[k] = e.target.value === "" ? "" : +e.target.value; set(); } }); };
+    var sel = function (id, val, opts, on) { var x = h("select", { id: id, onchange: function (e) { on(e.target.value); } }, opts.map(function (o) { return h("option", { value: o[0], text: o[1], selected: o[0] === val ? true : null }); })); return x; };
+    var box = h("div", { className: "bf", role: "group", "aria-label": "Pipeline filters" });
+    box.appendChild(h("div", { className: "bf-row" }, h("span", { className: "bf-l", text: "Type" }), chips(f.types, BF_TYPES, "bft-" + r.id + "-"),
+      h("span", { className: "n-shown", text: bfActive(f) ? "Showing " + shown + " of " + total : total + " properties" })));
+    box.appendChild(h("div", { className: "bf-row" }, h("span", { className: "bf-l", text: "Frontage" }), chips(f.front, BF_FRONT, "bff-" + r.id + "-"),
+      h("label", { className: "bf-g small" }, "Frontage needed under", numIn("maxNeed", "any", "50"), "ft")));
+    box.appendChild(h("div", { className: "bf-row" }, h("span", { className: "bf-l", text: "Price" }), chips(f.price, BF_PRICE, "bfp-" + r.id + "-"),
+      h("label", { className: "bf-g small" }, "Multiple at least", numIn("minMult", "any", "0.1"), "x")));
+    // More filters: grades, acres, county, months, days, Rejected
+    var gradeOpts = [["", "Any"], ["A", "A only"], ["AB", "A or B"]];
+    var counties = {}; ds.forEach(function (d) { if (d.county) counties[d.county] = 1; });
+    var mk = "bfm-" + r.id, extra = ["overall", "price", "land", "front", "speed"].filter(function (k) { return f.grades[k]; }).length + ["minAc", "maxAc", "county", "maxMonths", "minDays"].filter(function (k) { return f[k] !== "" && f[k] != null; }).length + (f.rej ? 1 : 0);
+    var det = h("details", { id: mk, open: !!S.open[mk], ontoggle: function () { S.open[mk] = det.open; } }, h("summary", { text: "More filters: grades, acres, county, sell-out, days on market" + (extra ? " (" + extra + " on)" : "") }));
+    det.appendChild(h("div", { className: "more" }, BF_GRADES.map(function (g) {
+      return h("label", { className: "bf-g small" }, g[1], sel("bf-" + r.id + "-g-" + g[0], f.grades[g[0]] || "", gradeOpts, function (v) { if (v) f.grades[g[0]] = v; else delete f.grades[g[0]]; set(); }));
+    })));
+    det.appendChild(h("div", { className: "more" },
+      h("label", { className: "bf-g small" }, "Acres", numIn("minAc", "min"), "to", numIn("maxAc", "max")),
+      h("label", { className: "bf-g small" }, "County", sel("bf-" + r.id + "-county", f.county, [["", "Any"]].concat(Object.keys(counties).sort().map(function (c) { return [c, c]; })), function (v) { f.county = v; set(); })),
+      h("label", { className: "bf-g small" }, "Sells out within", numIn("maxMonths", "any", "1"), "months"),
+      h("label", { className: "bf-g small" }, "On market at least", numIn("minDays", "any", "30"), "days"),
+      h("label", { className: "check small" }, h("input", { type: "checkbox", id: "bf-" + r.id + "-rej", checked: f.rej ? true : null, onchange: function (e) { f.rej = e.target.checked; set(); } }), "Filter Rejected too")));
+    box.appendChild(det);
+    // Sort, views, clear
+    var views = bfViews(), names = Object.keys(views).sort();
+    box.appendChild(h("div", { className: "bf-row" },
+      h("label", { className: "bf-g small" }, "Sort", sel("bf-" + r.id + "-sort", f.sort, BF_SORTS, function (v) { f.sort = v; set(); })),
+      names.length ? h("label", { className: "bf-g small" }, "Saved views", sel("bf-" + r.id + "-view", views[f.viewName] ? f.viewName : "", [["", "Choose one"]].concat(names.map(function (n) { return [n, n]; })), function (v) {
+        if (!v || !views[v]) return; var nf = Object.assign(bfBlank(), JSON.parse(JSON.stringify(views[v]))); Object.keys(f).forEach(function (k) { delete f[k]; }); Object.assign(f, nf); f.viewName = v; set(); })) : null,
+      h("button", { className: "btn sm ghost", type: "button", onclick: function () {
+        var inp = document.getElementById("bf-" + r.id + "-vname"), n = inp && inp.value.trim();
+        if (!n) { if (inp) inp.focus(); return; } f.viewName = n; var cp = JSON.parse(JSON.stringify(f)); views[n] = cp; bfSaveViews(views); inp.value = ""; set(); }, text: "Save view as" }),
+      h("input", { type: "text", id: "bf-" + r.id + "-vname", placeholder: "View name", style: "width:150px;padding:4px 6px;font-size:13px" }),
+      views[f.viewName] ? h("button", { className: "btn sm ghost", type: "button", onclick: function () { delete views[f.viewName]; bfSaveViews(views); f.viewName = ""; set(); }, text: "Delete view \"" + f.viewName + "\"" }) : null,
+      bfActive(f) || f.sort ? h("button", { className: "btn sm", type: "button", onclick: function () { var nf = bfBlank(); Object.keys(f).forEach(function (k) { delete f[k]; }); Object.assign(f, nf); set(); }, text: "Clear filters" }) : null));
+    return box;
+  }
   function searchView(r) {
     var st = runStats(r), ds = st.deals, sm = r.summary || {};
     var root = h("div");
@@ -1350,20 +1479,27 @@ input[type=file]{font-size:12.5px;max-width:100%}
       h("input", { type: "text", id: "board-q", placeholder: "Filter by address, county or agent", "aria-label": "Filter properties", value: S.q, oninput: function (e) { S.q = e.target.value; render(); } })));
     var ql = S.q.trim().toLowerCase();
     var match = function (d) { return !ql || [d.address, d.county, d.agent && d.agent.name, d.agent && d.agent.brokerage].join(" ").toLowerCase().indexOf(ql) >= 0; };
-    var by = {}; ds.filter(match).forEach(function (d) { var c = colFor(d); (by[c] = by[c] || []).push(d); });
+    S.bf = S.bf || {}; var bf = S.bf[r.id] || (S.bf[r.id] = bfLoad(r.id)), bfOn = bfActive(bf) > 0, srt = bfSorter(bf.sort);
+    var by = {}, all = {}, nShown = 0, nTot = 0;
+    ds.filter(match).forEach(function (d) { var c = colFor(d); (all[c] = all[c] || []).push(d);
+      var keep = !bfOn || (c === "rejected" && !bf.rej) || bfMatch(d, bf);
+      if (c !== "rejected") { nTot++; if (keep) nShown++; }
+      if (keep) (by[c] = by[c] || []).push(d); });
+    root.appendChild(boardFilters(r, bf, ds, nShown, nTot));
     var board = h("div", { className: "board", id: "board" });
     COLS.forEach(function (c) {
       var items = (by[c.id] || []).sort(c.id === "rejected" ? function (a, b) { return rejRank(a) - rejRank(b) || String(a.address).localeCompare(String(b.address)); } : function (a, b) {
         var fa = dealFlag(a), fb = dealFlag(b);
-        return ((fa ? fa.rank : 9) - (fb ? fb.rank : 9)) || ((a.askVsHigh || 0) - (b.askVsHigh || 0)) || String(a.address).localeCompare(String(b.address));
+        return ((fa ? fa.rank : 9) - (fb ? fb.rank : 9)) || (srt ? srt(a, b) : 0) || ((a.askVsHigh || 0) - (b.askVsHigh || 0)) || String(a.address).localeCompare(String(b.address));
       });
+      var allN = (all[c.id] || []).length;
       var col = h("section", { className: "col", "aria-label": c.label,
         ondragover: function (e) { if (!S.dragging) return; e.preventDefault(); e.dataTransfer.dropEffect = "move"; col.classList.add("drop"); },
         ondragleave: function (e) { if (!col.contains(e.relatedTarget)) col.classList.remove("drop"); },
         ondrop: function (e) { e.preventDefault(); col.classList.remove("drop"); dropDeal(e.dataTransfer.getData("text/plain"), c.id); } },
-        h("div", { className: "col-head" }, h("i", { style: "background:" + c.dot }), h("b", { text: c.label }), h("span", { className: "n", text: String(items.length) })),
+        h("div", { className: "col-head" }, h("i", { style: "background:" + c.dot }), h("b", { text: c.label }), h("span", { className: "n", text: items.length < allN ? items.length + " of " + allN : String(items.length) })),
         h("div", { className: "col-hint", text: c.hint }));
-      if (!items.length) col.appendChild(h("div", { className: "col-empty", text: "Nothing here" }));
+      if (!items.length) col.appendChild(h("div", { className: "col-empty", text: allN ? "Nothing matches the filters" : "Nothing here" }));
       if (c.id === "rejected" && items.length) {
         // Three clusters inside Rejected: Land Portal-only frontage (needs a final look), manual rejections (folded), everything else.
         var g = { lp: [], manual: [], other: [], land: [] };
