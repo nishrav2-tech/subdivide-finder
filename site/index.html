@@ -2127,6 +2127,53 @@ input[type=file]{font-size:12.5px;max-width:100%}
       return h("div", { className: "row", style: "margin:6px 0" }, h("span", { className: "small muted", text: title }),
         ts.map(function (t) { return h("button", { className: "btn sm", type: "button", onclick: function () { useTemplate(t); }, text: t.label }); }));
     };
+    // First email (Dec 15, Jay): the standard email is already written out in the box (To, Subject, body, all editable).
+    // Two checkboxes pick what happens: "Claude drafts it" (Claude rewrites it on the next check, starting from this text)
+    // or "Claude sends it as is" (approved; Claude sends this exact text on the next check). Neither = saved as a draft.
+    var firstEmailComposer = function (box) {
+      var tplId = st.tpl || "standard", t = TEMPLATES.filter(function (x) { return x.id === tplId; })[0] || TEMPLATES[0];
+      if (st.fBody == null) {
+        st.fTo = d && d.agent && d.agent.email ? d.agent.email : "";
+        st.fSubj = (d && d.address) || "";
+        st.fBody = fillTemplate(t.body, d, o);
+      }
+      var noEm = !String(st.fTo || "").trim();
+      box.appendChild(h("div", { className: "small muted", text: "Your \"" + t.label + "\" template, filled in for this property. Edit anything, then pick what Claude should do with it." }));
+      box.appendChild(h("div", { className: "grid2", style: "gap:8px" },
+        h("label", { className: "f" }, "To", h("input", { id: key + "-fto", type: "text", value: st.fTo, placeholder: "agent@example.com", oninput: function (e) { st.fTo = e.target.value; } })),
+        h("label", { className: "f" }, "Subject", h("input", { id: key + "-fsubj", type: "text", value: st.fSubj, placeholder: "Subject", oninput: function (e) { st.fSubj = e.target.value; } }))));
+      if (noEm) box.appendChild(h("div", { className: "small", style: "color:var(--warn-ink)", text: "No agent email on file. Type it in, or leave it blank and Claude looks it up (and uses the Redfin or Zillow contact form if there's no email)." }));
+      var ta = h("textarea", { id: key + "-fbody", rows: "14", "aria-label": "First email to the agent", oninput: function (e) { st.fBody = e.target.value; } });
+      ta.value = st.fBody;
+      box.appendChild(ta);
+      if (/\[[^\]]+\]/.test(st.fBody)) box.appendChild(h("div", { className: "small", style: "color:var(--warn-ink)", text: "Fill in the [bracketed] spots, or let Claude draft it." }));
+      var ts = TEMPLATES.filter(function (x) { return x.kinds.indexOf("first") >= 0; });
+      if (ts.length > 1) box.appendChild(h("div", { className: "row", style: "margin:4px 0" }, h("span", { className: "small muted", text: "Template:" }),
+        ts.map(function (x) { return h("button", { className: "btn sm" + (x.id === t.id ? " on" : ""), type: "button", "aria-pressed": x.id === t.id ? "true" : "false",
+          onclick: function () { st.tpl = x.id; st.fBody = fillTemplate(x.body, d, o); render(); }, text: x.label }); })));
+      var pick = function (k) { return h("label", { className: "check", style: "align-items:flex-start" }, h("input", { type: "checkbox", id: key + "-" + k, checked: st.mode === k ? true : null,
+        onchange: function (e) { st.mode = e.target.checked ? k : null; render(); } }),
+        h("span", null, h("b", { text: k === "draft" ? "Have Claude draft this email" : "Have Claude send this email as is" }),
+          h("span", { className: "small muted", style: "display:block", text: k === "draft" ? "Claude rewrites it for this listing on the next check (it reads the listing first and drops questions it already answers). You approve the draft before anything goes out." : "Claude sends exactly what's in the box on the next check (" + nextCheck() + "), inside your send hours." })));
+      };
+      box.appendChild(h("div", { style: "display:flex;flex-direction:column;gap:8px;margin-top:8px" }, pick("draft"),
+        st.mode === "draft" ? h("textarea", { id: key + "-fnote", rows: "2", "aria-label": "Notes for Claude", placeholder: "Anything Claude should change or add (optional)", oninput: function (e) { st.fNote = e.target.value; } }, st.fNote || "") : null,
+        pick("send")));
+      var draftObj = function () { return { to: String(st.fTo || "").split(/[,;\s]+/).filter(Boolean), cc: [], subject: String(st.fSubj || "").trim(), body: st.fBody }; };
+      var go = function () {
+        S.err[key] = null;
+        if (st.mode === "send" && !draftObj().to.length) { S.err[key] = "Add the agent's email in the To box, or check \"Have Claude draft this email\" so Claude finds it."; render(); return; }
+        if (st.mode === "send" && /\[[^\]]+\]/.test(st.fBody)) { S.err[key] = "Fill in the [bracketed] spots first."; render(); return; }
+        var common = Object.assign({}, base, { template: t.id, history: idea.history || [] });
+        if (st.mode === "draft") setIdea(id, Object.assign(common, { state: "waiting", instructionAt: now(), startDraft: draftObj(),
+          instruction: "Draft the first email from my \"" + t.label + "\" template (starting text saved with this request)" + (String(st.fNote || "").trim() ? ". Also: " + String(st.fNote).trim() : "") + "." }));
+        else if (st.mode === "send") setIdea(id, Object.assign(common, { state: "approved", approvedAt: now(), draftedAt: now(), draftedBy: S.me || "", instruction: "Template: " + t.label + " (sent as is)", draft: draftObj() }));
+        else setIdea(id, Object.assign(common, { state: "draft", draftedAt: now(), draftedBy: S.me || "", instruction: "Template: " + t.label, draft: draftObj() }));
+      };
+      box.appendChild(h("div", { className: "row", style: "margin-top:8px" },
+        h("button", { className: "btn primary", type: "button", onclick: go, text: st.mode === "draft" ? "Ask Claude to draft it" : st.mode === "send" ? "Approve: Claude sends it as is" : "Save as a draft" }),
+        h("button", { className: "btn ghost", type: "button", onclick: function () { st.fBody = null; st.tpl = null; st.mode = null; st.fNote = ""; render(); }, text: "Reset to the template" })));
+    };
     var wrap = h("div", { className: "compose", id: key });
     wrap.appendChild(h("div", { className: "lbl", text: kind === "first" ? "First email to the agent" : "Next email in this thread" }));
     var state = idea.state;
@@ -2183,6 +2230,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
       if (state === "done") wrap.appendChild(h("div", { className: "row" }, h("span", { className: "state", text: "Marked no reply needed." }), h("button", { className: "btn sm ghost", type: "button", onclick: function () { setIdea(id, null); }, text: "Reopen" })));
       if (!st.instr && state === "held") st.instr = idea.instruction || "";
       var noEmail = kind === "first" && d && !(d.agent && d.agent.email);
+      if (kind === "first" && state !== "done") { firstEmailComposer(wrap); if (S.err[key]) wrap.appendChild(h("div", { className: "state err", text: S.err[key] })); return wrap; }
       if (noEmail) wrap.appendChild(h("div", { className: "small muted", text: "No agent email on file. Type it into the To box after picking a template, or leave it to Claude, who looks it up before drafting." }));
       wrap.appendChild(templateRow("Templates (shows the email right away):"));
       wrap.appendChild(h("div", { className: "small muted", style: "margin-top:4px", text: "Or tell Claude what to write and it drafts it on the next check:" }));
