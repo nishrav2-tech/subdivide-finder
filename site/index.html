@@ -132,7 +132,7 @@ table.t .r{text-align:right;font-variant-numeric:tabular-nums}
 .board-bar input{max-width:280px;margin-left:auto}
 .bf{border:1px solid var(--border);background:var(--surface);border-radius:12px;padding:10px 12px;margin:0 0 12px;display:grid;gap:8px}
 .bf-row{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center}
-.bf-l{font-size:12px;font-weight:700;color:var(--ink-3);text-transform:uppercase;letter-spacing:.04em;margin-right:2px}
+.bf-l{min-width:96px;font-size:12px;font-weight:700;color:var(--ink-3);text-transform:uppercase;letter-spacing:.04em;margin-right:2px}
 .bf-g{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
 .fchip{border:1px solid var(--border-strong);background:var(--surface);color:var(--ink-2);border-radius:999px;padding:4px 11px;font-size:12.5px;font-weight:600;cursor:pointer}
 .fchip:hover{border-color:var(--accent)}
@@ -1334,37 +1334,23 @@ input[type=file]{font-size:12.5px;max-width:100%}
     var r = d.runId ? runById(d.runId) : null, c = Object.assign({}, defaultCriteria(), (r && r.criteria) || {});
     return av <= 0 ? "under" : av <= (+c.negotiableBand || 20) / 100 ? "band" : "above";
   }
-  var BF_TYPES = [["golden", "Golden"], ["high", "Golden, priced high"], ["road", "Needs a road"], ["unchecked", "Land not checked"]];
+  // Three filters (frontage, price, selling time). Type buttons are presets that fill frontage and price,
+  // so the filters can't contradict each other. A type shows as selected while the rows still match it.
+  var BF_TYPES = [["golden", "Golden", { front: ["enough"], price: ["under", "band"] }], ["high", "Golden, priced high", { front: ["enough"], price: ["above"] }], ["road", "Needs a road", { front: ["short"], price: ["under"] }]];
   var BF_FRONT = [["enough", "Has enough frontage"], ["short", "Short (needs a road)"], ["unknown", "Unknown"]];
-  var BF_PRICE = [["under", "Under the offer"], ["band", "Within the band"], ["above", "Above it"]];
-  var BF_GRADES = [["overall", "Overall"], ["price", "Price"], ["land", "Land"], ["front", "Frontage"], ["speed", "Resale speed"]];
-  function bfBlank() { return { types: [], front: [], price: [], minMult: "", maxNeed: "", grades: {}, minAc: "", maxAc: "", county: "", maxMonths: "", minDays: "", sort: "", rej: false, viewName: "" }; }
-  function bfLoad(id) { try { var v = JSON.parse(localStorage.getItem("sf-bf-" + id) || "null"); if (v) return Object.assign(bfBlank(), v); } catch (e) {} return bfBlank(); }
-  function bfSave(id, f) { try { localStorage.setItem("sf-bf-" + id, JSON.stringify(f)); } catch (e) {} }
-  function bfViews() { try { return JSON.parse(localStorage.getItem("sf-bf-views") || "{}") || {}; } catch (e) { return {}; } }
-  function bfSaveViews(v) { try { localStorage.setItem("sf-bf-views", JSON.stringify(v)); } catch (e) {} }
-  function bfActive(f) {
-    var n = f.types.length + f.front.length + f.price.length + Object.keys(f.grades).filter(function (k) { return f.grades[k]; }).length;
-    ["minMult", "maxNeed", "minAc", "maxAc", "county", "maxMonths", "minDays"].forEach(function (k) { if (f[k] !== "" && f[k] != null) n++; });
-    return n;
-  }
+  var BF_PRICE = [["under", "Under the offer"], ["band", "Within the band"], ["above", "Above it"], ["unknown", "No offer math yet"]];
+  var BF_SELL = [["12", "12 months or less"], ["24", "12 to 24 months"], ["over", "Over 24 months"], ["unknown", "No estimate"]];
+  function sellState(d) { var mo = String(d.months || "").match(/(\d+)/); if (!mo) return "unknown"; var m = +mo[1]; return m <= 12 ? "12" : m <= 24 ? "24" : "over"; }
+  function bfBlank() { return { front: [], price: [], sell: [], sort: "" }; }
+  function bfLoad(id) { try { var v = JSON.parse(localStorage.getItem("sf-bf2-" + id) || "null"); if (v) { var b = bfBlank(); Object.keys(b).forEach(function (k) { if (v[k] != null) b[k] = v[k]; }); return b; } } catch (e) {} return bfBlank(); }
+  function bfSave(id, f) { try { localStorage.setItem("sf-bf2-" + id, JSON.stringify(f)); } catch (e) {} }
+  function bfActive(f) { return f.front.length + f.price.length + f.sell.length; }
+  function sameSet(a, b) { return a.length === b.length && a.every(function (x) { return b.indexOf(x) >= 0; }); }
+  function bfType(f) { for (var i = 0; i < BF_TYPES.length; i++) { var p = BF_TYPES[i][2]; if (sameSet(f.front, p.front) && sameSet(f.price, p.price)) return BF_TYPES[i][0]; } return ""; }
   function bfMatch(d, f) {
-    var num = function (v) { return v !== "" && v != null && !isNaN(+v); };
-    if (f.types.length && f.types.indexOf(oppType(d)) < 0) return false;
     if (f.front.length && f.front.indexOf(frontState(d)) < 0) return false;
     if (f.price.length && f.price.indexOf(priceState(d)) < 0) return false;
-    if (num(f.minMult)) { var m = equityMult(d); if (m == null || m < +f.minMult) return false; }
-    if (num(f.maxNeed) && d.frontageNeeded && +d.frontageNeeded > +f.maxNeed) return false;
-    var gk = Object.keys(f.grades).filter(function (k) { return f.grades[k]; });
-    if (gk.length) {
-      var sd = scoreData(d);
-      for (var i = 0; i < gk.length; i++) { var l = gk[i] === "overall" ? sd.overall : sd.g[gk[i]].l; if (f.grades[gk[i]].indexOf(l) < 0) return false; }
-    }
-    if (num(f.minAc) && !(+d.acres >= +f.minAc)) return false;
-    if (num(f.maxAc) && !(+d.acres <= +f.maxAc)) return false;
-    if (f.county && d.county !== f.county) return false;
-    if (num(f.maxMonths)) { var mo = String(d.months || "").match(/(\d+)/); if (!mo || +mo[1] > +f.maxMonths) return false; }
-    if (num(f.minDays) && !(+d.days >= +f.minDays)) return false;
+    if (f.sell.length && f.sell.indexOf(sellState(d)) < 0) return false;
     return true;
   }
   var BF_SORTS = [["", "Default order"], ["mult", "Multiple, high to low"], ["ask", "Asking, low to high"], ["days", "Days on market, longest first"]];
@@ -1377,44 +1363,26 @@ input[type=file]{font-size:12.5px;max-width:100%}
   function boardFilters(r, f, ds, shown, total) {
     var set = function () { bfSave(r.id, f); render(); };
     var tog = function (arr, v) { var i = arr.indexOf(v); if (i < 0) arr.push(v); else arr.splice(i, 1); set(); };
-    var chips = function (arr, opts, idp) { return h("div", { className: "bf-g" }, opts.map(function (o) {
-      return h("button", { type: "button", id: idp + o[0], className: "fchip" + (arr.indexOf(o[0]) >= 0 ? " on" : ""), "aria-pressed": String(arr.indexOf(o[0]) >= 0), onclick: function () { tog(arr, o[0]); }, text: o[1] }); })); };
-    var numIn = function (k, ph, step) { return h("input", { type: "number", step: step || "any", min: "0", id: "bf-" + r.id + "-" + k, placeholder: ph || "any", value: f[k] === "" ? "" : String(f[k]), oninput: function (e) { f[k] = e.target.value === "" ? "" : +e.target.value; set(); } }); };
-    var sel = function (id, val, opts, on) { var x = h("select", { id: id, onchange: function (e) { on(e.target.value); } }, opts.map(function (o) { return h("option", { value: o[0], text: o[1], selected: o[0] === val ? true : null }); })); return x; };
+    var chip = function (id, label, on, click) { return h("button", { type: "button", id: id, className: "fchip" + (on ? " on" : ""), "aria-pressed": String(!!on), onclick: click, text: label }); };
+    var chips = function (arr, opts, idp) { return h("div", { className: "bf-g" }, opts.map(function (o) { return chip(idp + o[0], o[1], arr.indexOf(o[0]) >= 0, function () { tog(arr, o[0]); }); })); };
+    var cur = bfType(f);
     var box = h("div", { className: "bf", role: "group", "aria-label": "Pipeline filters" });
-    box.appendChild(h("div", { className: "bf-row" }, h("span", { className: "bf-l", text: "Type" }), chips(f.types, BF_TYPES, "bft-" + r.id + "-"),
+    box.appendChild(h("div", { className: "bf-row" }, h("span", { className: "bf-l", text: "Type" }),
+      h("div", { className: "bf-g" }, BF_TYPES.map(function (t) {
+        return chip("bft-" + r.id + "-" + t[0], t[1], cur === t[0], function () {
+          if (cur === t[0]) { f.front = []; f.price = []; } else { f.front = t[2].front.slice(); f.price = t[2].price.slice(); }
+          set(); });
+      })),
+      h("span", { className: "small muted", text: "Fills in frontage and price for you" }),
       h("span", { className: "n-shown", text: bfActive(f) ? "Showing " + shown + " of " + total : total + " properties" })));
-    box.appendChild(h("div", { className: "bf-row" }, h("span", { className: "bf-l", text: "Frontage" }), chips(f.front, BF_FRONT, "bff-" + r.id + "-"),
-      h("label", { className: "bf-g small" }, "Frontage needed under", numIn("maxNeed", "any", "50"), "ft")));
+    box.appendChild(h("div", { className: "bf-row" }, h("span", { className: "bf-l", text: "Frontage" }), chips(f.front, BF_FRONT, "bff-" + r.id + "-")));
     box.appendChild(h("div", { className: "bf-row" }, h("span", { className: "bf-l", text: "Price" }), chips(f.price, BF_PRICE, "bfp-" + r.id + "-"),
-      h("label", { className: "bf-g small" }, "Multiple at least", numIn("minMult", "any", "0.1"), "x")));
-    // More filters: grades, acres, county, months, days, Rejected
-    var gradeOpts = [["", "Any"], ["A", "A only"], ["AB", "A or B"]];
-    var counties = {}; ds.forEach(function (d) { if (d.county) counties[d.county] = 1; });
-    var mk = "bfm-" + r.id, extra = ["overall", "price", "land", "front", "speed"].filter(function (k) { return f.grades[k]; }).length + ["minAc", "maxAc", "county", "maxMonths", "minDays"].filter(function (k) { return f[k] !== "" && f[k] != null; }).length + (f.rej ? 1 : 0);
-    var det = h("details", { id: mk, open: !!S.open[mk], ontoggle: function () { S.open[mk] = det.open; } }, h("summary", { text: "More filters: grades, acres, county, sell-out, days on market" + (extra ? " (" + extra + " on)" : "") }));
-    det.appendChild(h("div", { className: "more" }, BF_GRADES.map(function (g) {
-      return h("label", { className: "bf-g small" }, g[1], sel("bf-" + r.id + "-g-" + g[0], f.grades[g[0]] || "", gradeOpts, function (v) { if (v) f.grades[g[0]] = v; else delete f.grades[g[0]]; set(); }));
-    })));
-    det.appendChild(h("div", { className: "more" },
-      h("label", { className: "bf-g small" }, "Acres", numIn("minAc", "min"), "to", numIn("maxAc", "max")),
-      h("label", { className: "bf-g small" }, "County", sel("bf-" + r.id + "-county", f.county, [["", "Any"]].concat(Object.keys(counties).sort().map(function (c) { return [c, c]; })), function (v) { f.county = v; set(); })),
-      h("label", { className: "bf-g small" }, "Sells out within", numIn("maxMonths", "any", "1"), "months"),
-      h("label", { className: "bf-g small" }, "On market at least", numIn("minDays", "any", "30"), "days"),
-      h("label", { className: "check small" }, h("input", { type: "checkbox", id: "bf-" + r.id + "-rej", checked: f.rej ? true : null, onchange: function (e) { f.rej = e.target.checked; set(); } }), "Filter Rejected too")));
-    box.appendChild(det);
-    // Sort, views, clear
-    var views = bfViews(), names = Object.keys(views).sort();
-    box.appendChild(h("div", { className: "bf-row" },
-      h("label", { className: "bf-g small" }, "Sort", sel("bf-" + r.id + "-sort", f.sort, BF_SORTS, function (v) { f.sort = v; set(); })),
-      names.length ? h("label", { className: "bf-g small" }, "Saved views", sel("bf-" + r.id + "-view", views[f.viewName] ? f.viewName : "", [["", "Choose one"]].concat(names.map(function (n) { return [n, n]; })), function (v) {
-        if (!v || !views[v]) return; var nf = Object.assign(bfBlank(), JSON.parse(JSON.stringify(views[v]))); Object.keys(f).forEach(function (k) { delete f[k]; }); Object.assign(f, nf); f.viewName = v; set(); })) : null,
-      h("button", { className: "btn sm ghost", type: "button", onclick: function () {
-        var inp = document.getElementById("bf-" + r.id + "-vname"), n = inp && inp.value.trim();
-        if (!n) { if (inp) inp.focus(); return; } f.viewName = n; var cp = JSON.parse(JSON.stringify(f)); views[n] = cp; bfSaveViews(views); inp.value = ""; set(); }, text: "Save view as" }),
-      h("input", { type: "text", id: "bf-" + r.id + "-vname", placeholder: "View name", style: "width:150px;padding:4px 6px;font-size:13px" }),
-      views[f.viewName] ? h("button", { className: "btn sm ghost", type: "button", onclick: function () { delete views[f.viewName]; bfSaveViews(views); f.viewName = ""; set(); }, text: "Delete view \"" + f.viewName + "\"" }) : null,
-      bfActive(f) || f.sort ? h("button", { className: "btn sm", type: "button", onclick: function () { var nf = bfBlank(); Object.keys(f).forEach(function (k) { delete f[k]; }); Object.assign(f, nf); set(); }, text: "Clear filters" }) : null));
+      h("span", { className: "small muted", text: "Road deals compare to the road offer" })));
+    box.appendChild(h("div", { className: "bf-row" }, h("span", { className: "bf-l", text: "Selling time" }), chips(f.sell, BF_SELL, "bfs-" + r.id + "-")));
+    var sel = h("select", { id: "bf-" + r.id + "-sort", onchange: function (e) { f.sort = e.target.value; set(); } }, BF_SORTS.map(function (o) { return h("option", { value: o[0], text: o[1], selected: o[0] === f.sort ? true : null }); }));
+    box.appendChild(h("div", { className: "bf-row" }, h("label", { className: "bf-g small" }, "Sort", sel),
+      bfActive(f) || f.sort ? h("button", { className: "btn sm", type: "button", onclick: function () { var nf = bfBlank(); Object.keys(f).forEach(function (k) { delete f[k]; }); Object.assign(f, nf); set(); }, text: "Clear filters" }) : null,
+      h("span", { className: "small muted", text: "Rejected isn't filtered." })));
     return box;
   }
   function searchView(r) {
@@ -1482,7 +1450,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
     S.bf = S.bf || {}; var bf = S.bf[r.id] || (S.bf[r.id] = bfLoad(r.id)), bfOn = bfActive(bf) > 0, srt = bfSorter(bf.sort);
     var by = {}, all = {}, nShown = 0, nTot = 0;
     ds.filter(match).forEach(function (d) { var c = colFor(d); (all[c] = all[c] || []).push(d);
-      var keep = !bfOn || (c === "rejected" && !bf.rej) || bfMatch(d, bf);
+      var keep = !bfOn || c === "rejected" || bfMatch(d, bf);
       if (c !== "rejected") { nTot++; if (keep) nShown++; }
       if (keep) (by[c] = by[c] || []).push(d); });
     root.appendChild(boardFilters(r, bf, ds, nShown, nTot));
