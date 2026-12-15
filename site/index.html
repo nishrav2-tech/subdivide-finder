@@ -695,11 +695,26 @@ input[type=file]{font-size:12.5px;max-width:100%}
   }
   function priceHigh(d) { return d.dealClass === "Pass" || d.priceScreen === "Above 75th"; }
   function frontageShort(d) { return d.screen === "Frontage short" || (d.screen === "Fail" && isLandlocked(d)); }
+  // Road deals (Dec 15, Jay): a tract that needs a road must be priced well under the 2x offer.
+  // Asking has to be at least the search's roadDiscountPct below the 2x offer (offerHigh). ok: true / false / null (no price math yet).
+  function askVs2x(d) { return d.askVsHigh != null && !isNaN(+d.askVsHigh) ? +d.askVsHigh : (d.asking && d.offerHigh ? d.asking / d.offerHigh - 1 : null); }
+  function roadPrice(d) {
+    var c = landCrit(d), v = c.roadDiscountPct, req = (v === "" || v == null || isNaN(+v)) ? null : +v / 100, av = askVs2x(d);
+    var cap = d.offerHigh && req != null ? Math.round(d.offerHigh * (1 - req)) : null;
+    if (req == null) return { req: null, av: av, cap: null, ok: null };
+    return { req: req, av: av, cap: cap, ok: av == null ? null : av <= -req + 1e-9 };
+  }
+  function roadPriceText(rp) {
+    var p = function (x) { return Math.round(Math.abs(x) * 100) + "%"; };
+    if (rp.req == null) return "No extra discount set for road deals";
+    if (rp.av == null) return "Needs a road: asking must be " + p(rp.req) + " under the 2x offer (no offer math yet)";
+    return "Needs a road: asking is " + (rp.av <= 0 ? p(rp.av) + " under" : p(rp.av) + " over") + " the 2x offer, this search requires " + p(rp.req) + " under" + (rp.cap ? " (" + money(rp.cap) + " or less)" : "");
+  }
   // Which of Jay's buckets a deal is in, from land, frontage and price.
   function bucketOf(d) {
     var lc = landCheck(d);
     if (lc.s === "bad" || lc.s === "landlocked") return "badland";
-    if (frontageShort(d)) return lc.c.keepShortFrontage && !priceHigh(d) && !isLandlocked(d) ? "access" : "out";
+    if (frontageShort(d)) return lc.c.keepShortFrontage && !priceHigh(d) && !isLandlocked(d) && roadPrice(d).ok !== false ? "access" : "out";
     if (priceHigh(d)) return lc.c.keepPricedHigh ? "golden" : "out";
     return "";
   }
@@ -719,8 +734,9 @@ input[type=file]{font-size:12.5px;max-width:100%}
     var r = d.runId ? runById(d.runId) : null, crit = Object.assign({}, defaultCriteria(), (r && r.criteria) || {}), lc = landCheck(d);
     var g = {}, pros = [], cons = [], pctTxt = function (x) { return Math.round(Math.abs(x) * 100) + "%"; };
     // Price
-    var band = (+crit.negotiableBand || 20) / 100, av = d.askVsHigh != null && !isNaN(+d.askVsHigh) ? +d.askVsHigh : (d.asking && d.offerHigh ? d.asking / d.offerHigh - 1 : null);
-    if (av == null) g.price = { l: "?", w: "No offer math yet" };
+    var band = (+crit.negotiableBand || 20) / 100, av = askVs2x(d), rp = frontageShort(d) && !isLandlocked(d) ? roadPrice(d) : null;
+    if (rp && rp.req != null) g.price = { l: rp.ok == null ? "?" : rp.ok ? (rp.av <= -rp.req - 0.1 ? "A" : "B") : "C", w: roadPriceText(rp) };
+    else if (av == null) g.price = { l: "?", w: "No offer math yet" };
     else if (av <= 0) g.price = { l: "A", w: "Asking is " + pctTxt(av) + " under the 2x offer" };
     else if (av <= band) g.price = { l: "B", w: "Asking is " + pctTxt(av) + " over the 2x offer (negotiable)" };
     else g.price = { l: "C", w: "Asking is " + pctTxt(av) + " over the 2x offer: offer at market" };
@@ -758,7 +774,8 @@ input[type=file]{font-size:12.5px;max-width:100%}
     // Other facts
     if (d.lpCheck && /mismatch|no match|differs/i.test(d.lpCheck)) cons.push("Land Portal parcel doesn't match the listing cleanly (" + d.lpCheck + ")");
     if (d.splitLots && d.lotSize && +d.lotSize < 10 && d.state === "TX") cons.push("Lots under 10 ac need a county plat in Texas");
-    if (bucketOf(d) === "access") cons.push("Needs access work (road or improved drive) before splitting");
+    if (bucketOf(d) === "access") cons.push("Needs a road or improved drive before splitting");
+    if (rp && rp.ok === false) cons.push("Needs a road and asking isn't far enough under the 2x offer: out unless the price drops to " + (rp.cap ? money(rp.cap) : "the road price") + " or less");
     if (bucketOf(d) === "golden") pros.push("Good land with frontage: worth an offer at market even though asking is high");
     var L = { A: 3, B: 2, C: 1 }, ls = ["price", "land", "front", "speed"].map(function (k) { return L[g[k].l]; }).filter(Boolean);
     var avg = ls.length ? ls.reduce(function (a, b) { return a + b; }, 0) / ls.length : null;
@@ -902,7 +919,8 @@ input[type=file]{font-size:12.5px;max-width:100%}
   var LAND_FIELDS = [
     { k: "maxFloodPct", label: "Max FEMA flood zone", unit: "%", def: 25, help: "Share of the tract in a FEMA flood zone (Land Portal FEMA Coverage)." },
     { k: "maxWetlandsPct", label: "Max wetlands", unit: "%", def: 25, help: "Share of the tract that is wetlands (Land Portal Wetlands Coverage)." },
-    { k: "maxSlopeAvg", label: "Max average slope", unit: "%", def: 20, help: "Land Portal's Slope Avg for the whole parcel." }
+    { k: "maxSlopeAvg", label: "Max average slope", unit: "%", def: 20, help: "Land Portal's Slope Avg for the whole parcel." },
+    { k: "roadDiscountPct", label: "Road deals: asking at least this far under the 2x offer", unit: "%", def: 20, help: "Tracts with short or no frontage need a road. They stay in only when asking is this much below the 2x offer, to pay for the road work and managing it. Blank = same price rule as other deals." }
   ];
   var LAND_TOGGLES = [
     { k: "noLandlocked", label: "Filter out landlocked parcels", def: true },
@@ -1174,7 +1192,8 @@ input[type=file]{font-size:12.5px;max-width:100%}
     var det = h("details", { className: "panel", id: did, style: "margin:0 0 16px", open: !!S.open[did], ontoggle: function () { S.open[did] = det.open; } },
       h("summary", { style: "cursor:pointer;font-weight:600" }, "Land filters for this search: " +
         [["maxFloodPct", "flood"], ["maxWetlandsPct", "wetlands"], ["maxSlopeAvg", "avg slope"]].map(function (x) { var v = cur[x[0]]; return x[1] + " " + (v === "" || v == null ? "any" : "≤ " + v + "%"); }).join(", ") +
-        (cur.noLandlocked ? ", no landlocked" : "")));
+        (cur.noLandlocked ? ", no landlocked" : "") +
+        (cur.roadDiscountPct === "" || cur.roadDiscountPct == null ? "" : ", road deals ≥ " + cur.roadDiscountPct + "% under 2x")));
     det.appendChild(h("div", { style: "margin-top:10px" }, critInputs(st.c, "lf-" + r.id + "-", defaultCriteria(), function () { st.dirty = true; }, true)));
     det.appendChild(h("div", { className: "row" },
       h("button", { className: "btn primary", type: "button", onclick: function () {
@@ -1387,7 +1406,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
         flag ? pill(flag.t, flag.pb, flag.pc, true) : null,
         killer ? pill(killer, "var(--danger-soft)", "var(--danger)", true) : null,
         c.id === "contact" ? pill(screenLabel(d.screen), "var(--surface-2)", "var(--ink-2)") : null,
-        c.id !== "rejected" && bucketOf(d) === "access" ? pill("Needs access: frontage short", "var(--gold-soft)", "var(--gold-ink)") : null,
+        c.id !== "rejected" && bucketOf(d) === "access" ? pill((function () { var rp = roadPrice(d); return rp.req == null || rp.av == null ? "Needs a road: frontage short" : "Needs a road: asking " + Math.round(Math.abs(rp.av) * 100) + "% " + (rp.av <= 0 ? "under" : "over") + " 2x"; })(), "var(--gold-soft)", "var(--gold-ink)") : null,
         c.id !== "rejected" && bucketOf(d) === "golden" ? pill("Asking above market: offer at market", "var(--info-soft)", "var(--info-ink)") : null,
         c.id !== "rejected" && landCheck(d).s === "unknown" ? pill("Land not checked", "var(--surface-2)", "var(--ink-3)") : null) : null);
     return card;
@@ -1519,6 +1538,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
     if (rejManual(d)) return d.rejectedBy ? "Rejected by " + whoName(d.rejectedBy) + (d.rejectedAt && !isNaN(new Date(d.rejectedAt)) ? " · " + new Date(d.rejectedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "") : "Rejected by hand (before names were recorded)";
     if (bucketOf(d) === "badland") return landCheck(d).t;
     if (bucketOf(d) === "out" && frontageShort(d) && priceHigh(d)) return "Short frontage and priced above market";
+    if (bucketOf(d) === "out" && frontageShort(d) && roadPrice(d).ok === false) { var rp = roadPrice(d); return "Needs a road: asking only " + (rp.av <= 0 ? Math.round(-rp.av * 100) + "% under" : Math.round(rp.av * 100) + "% over") + " the 2x offer (needs " + Math.round(rp.req * 100) + "% under" + (rp.cap ? ", " + money(rp.cap) + " or less" : "") + ")"; }
     if (rejGroup(d) === "lp") return "Frontage short on Land Portal only" + (d.lpFrontage != null && d.frontageNeeded ? ": " + Math.round(d.lpFrontage) + " of " + Math.round(d.frontageNeeded) + " ft" : "");
     return "Failed screen: " + (screenLabel(d.screen) || "unscreened");
   }
