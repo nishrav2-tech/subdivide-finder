@@ -747,11 +747,14 @@ input[type=file]{font-size:12.5px;max-width:100%}
     if (priceHigh(d)) return lc.c.keepPricedHigh ? "golden" : "out";
     return "";
   }
+  // Land Portal's facts cover the matched parcel only. When its size is off from the listing by more than 15%, the % can mislead.
+  function lpSizeOff(d) { return d.lpAcres && d.acres && Math.abs(+d.lpAcres / +d.acres - 1) > 0.15; }
   function landLine(d) {
     var lc = landCheck(d), f = function (v, u) { return v == null ? "?" : (Math.round(+v * 10) / 10) + u; };
     return h("div", { className: "land-line" }, h("b", { className: lc.s === "bad" || lc.s === "landlocked" ? "bad" : lc.s === "ok" ? "ok" : "", text: lc.t }),
       " · Flood " + f(d.lpFloodPct, "%") + " · Wetlands " + f(d.lpWetlandsPct, "%") + " · Avg slope " + f(d.lpSlopeAvg, "%") + " · " + (d.lpLandlocked ? (isLandlocked(d) ? "Landlocked" : "Not landlocked") : "Landlocked ?") +
-      (d.lpFrontageDepth ? " · Frontage:depth " + d.lpFrontageDepth : ""));
+      (d.lpFrontageDepth ? " · Frontage:depth " + d.lpFrontageDepth : ""),
+      lpSizeOff(d) ? h("b", { className: "bad", text: " · Land Portal parcel is " + Math.round(+d.lpAcres * 10) / 10 + " ac vs " + d.acres + " ac listed" }) : null);
   }
   // ---------- Scorecard (Dec 14): quick A/B/C grades + pros and cons for a property ----------
   // Price: asking vs the 2x offer (A at or under it, B within the negotiable band, C above it).
@@ -784,7 +787,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
     else if (d.lpSlopeAvg != null && +d.lpSlopeAvg > 15) cons.push("Steep: " + f(d.lpSlopeAvg) + "% average slope");
     if (d.lpFloodPct != null && +d.lpFloodPct > 0 && +d.lpFloodPct <= +crit.maxFloodPct) cons.push(f(d.lpFloodPct) + "% in a flood zone");
     if (d.lpWetlandsPct != null && +d.lpWetlandsPct > 5 && (crit.maxWetlandsPct === "" || +d.lpWetlandsPct <= +crit.maxWetlandsPct)) cons.push(f(d.lpWetlandsPct) + "% wetlands");
-    if (/minimal/i.test(d.lpFloodZone || "") && +d.lpFemaCoverRaw > 25) pros.push("FEMA zone X (minimal flood risk)");
+    if (lpSizeOff(d)) cons.push("Land Portal flood and wetland % are for a " + Math.round(+d.lpAcres * 10) / 10 + " ac parcel, but the listing is " + d.acres + " ac: check the map");
     // Frontage
     var fp = d.prep && d.prep.items && d.prep.items.frontage, need = +d.frontageNeeded || null;
     var known = [ftNum(fp && fp.v), ftNum(d.frontageListed), d.lpFrontage != null ? +d.lpFrontage : null].filter(function (x) { return x != null && !isNaN(x); });
