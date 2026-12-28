@@ -112,4 +112,4 @@ Once this site is live, tell Claude to "switch Subdivide Finder to Supabase". Th
 
 ## The exit calculator uses the CRM's code
 
-`site/crm-calc.js` reads the Markets functions (`mkCalcRows`, `mkPpaNear`, `mkVelocity`, `mkVelCfg`) out of the live CRM page (team.utopiancapitalinvest.com) each time the site opens. There is no copy of the math here: change it in the CRM and this site follows. If one of those functions is renamed or removed in the CRM, the calculator shows an error instead of old numbers; update `ROOTS` in that file.
+`site/crm-calc.js` reads the Markets subdivide calculator (`mkCalcRows`, and everything it uses) out of the live CRM page (team.utopiancapitalinvest.com) each time the site opens. There is no copy of the math here: change it in the CRM and this site follows. If the CRM changes in a way it can't follow (e.g. `mkCalcRows` is renamed), the calculator shows an error instead of old numbers.

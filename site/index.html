@@ -2404,7 +2404,8 @@ input[type=file]{font-size:12.5px;max-width:100%}
   // All of the math is the CRM's own code, read live from the CRM by crm-calc.js. Don't add formulas here:
   // change them in the CRM's Markets tab and this page follows.
   var CRM = window.SF_CRM;
-  CRM.load(function () { render(); });
+  var crmEnv = { supabase: window.SF && window.SF.sb, render: function () { render(); } };
+  CRM.load(crmEnv);
   S.mk = {};
   function dealFips(d) {
     var st = window.SF_COUNTIES && window.SF_COUNTIES[d.state || ""];
@@ -2437,7 +2438,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
     if (CRM.state !== "ready" || !row || row === "loading") return out;
     var x = CRM.engine.sellOut(row, d.acres / lots, lots);
     if (!x) return out;
-    return { m: x.months, txt: x.months == null ? "" : moTxt(x.months), live: true, noSales: x.months == null };
+    return { m: x.all, txt: x.all == null ? "" : moTxt(x.all), live: true, noSales: x.all == null };
   }
   function calcCfg(d, r) {
     var c = (r && r.criteria) || ((S.settings.criteria || {}).criteria) || {};
@@ -2455,13 +2456,18 @@ input[type=file]{font-size:12.5px;max-width:100%}
   var moTxt = function (m) { return m >= 100 ? "99+" : m < 10 ? (Math.round(m * 10) / 10).toString() : String(Math.round(m)); };
   function sellTxt(t) {
     if (!t) return "";
-    if (t.lo == null) return "No sales";
-    return (moTxt(t.lo) === moTxt(t.hi) ? moTxt(t.lo) : moTxt(t.lo) + " to " + moTxt(t.hi)) + " mo";
+    return t.all == null ? "No sales" : moTxt(t.all) + " mo";
   }
-  // Where a time to sell comes from, in the CRM's terms.
+  // The CRM's detail behind a time to sell: first lot and half the lots, and the market it is based on.
+  function sellSteps(x) {
+    var t = x.sell;
+    if (!t || t.all == null || x.N < 2) return "";
+    return "first " + moTxt(t.first) + (x.N > 2 ? " \u00b7 half " + moTxt(t.half) : "");
+  }
   function sellHow(t) {
-    var v = t.v, r1 = function (x) { return (Math.round(x * 10) / 10).toLocaleString("en-US"); };
-    return r1(v.competing) + " competing listing" + (r1(v.competing) === "1" ? "" : "s") + (t.lots ? " + " + t.lots + " lots" : "") + ", " + r1(v.rate) + " sold a month";
+    if (!t) return "";
+    var r1 = function (n) { return (Math.round(n * 10) / 10).toLocaleString("en-US"); };
+    return r1(t.competing) + " competing listings now, " + r1(t.rate) + " sold a month";
   }
   function exitCalcBox(d, r) {
     var fips = dealFips(d), key = "calc-" + d.id;
@@ -2491,7 +2497,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
     if (CRM.state !== "ready") {
       if (CRM.state !== "error") { box.appendChild(h("p", { className: "small muted", text: "Reading the calculator from the CRM…" })); return box; }
       box.appendChild(h("p", { className: "small neg", text: "Couldn't use the CRM's calculator (" + CRM.error + "), so nothing is calculated here. Saved numbers on the deal are unchanged." }));
-      box.appendChild(h("button", { className: "btn sm", type: "button", onclick: function () { CRM.load(function () { render(); }); render(); }, text: "Try again" }));
+      box.appendChild(h("button", { className: "btn sm", type: "button", onclick: function () { CRM.load(crmEnv); render(); }, text: "Try again" }));
       return box;
     }
     var res = CRM.engine.calc(row, { acres: +st.acres, ask: +st.ask, discPct: +st.discPct, costPct: +st.costPct, mult: +st.mult || 2, maxLots: +st.maxLots || 0, maxMonths: +st.maxMonths || 36, childAc: +st.childAc || 0 });
@@ -2513,7 +2519,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
     else sum.appendChild(h("div", null, h("span", { text: "Offer range at " + res.mult + "x" }), h("b", { text: money(best.offerLow) + " to " + money(best.offerHigh) }),
       h("small", { text: "Profit " + kM(best.netMed - best.offerHigh) + " to " + kM(best.netMed - best.offerLow) })));
     sum.appendChild(h("div", null, h("span", { text: "Net resale, " + (best.kind === "whole" ? "sold whole" : best.N + " lots") }), h("b", { text: money(best.netMed) }),
-      h("small", { className: "muted", text: "Range " + kM(best.netLow) + " to " + kM(best.netHigh) + " (25th to 75th)" }), h("small", { text: best.sell && best.sell.lo != null ? sellTxt(best.sell) + " to sell out" : "" }),
+      h("small", { className: "muted", text: "Range " + kM(best.netLow) + " to " + kM(best.netHigh) + " (25th to 75th)" }), h("small", { text: best.sell && best.sell.all != null ? sellTxt(best.sell) + (best.kind === "whole" ? " to sell" : " to sell all " + best.N + " lots (" + sellSteps(best) + ")") : "" }),
       best.sell ? h("small", { className: "muted", text: sellHow(best.sell) }) : null));
     sum.appendChild(h("div", null, h("span", { text: "Tract sold whole today" }), h("b", { text: res.wholeVal != null ? "about " + money(res.wholeVal) : "—" }), h("small", { text: res.whole.n ? kM(res.whole.med) + "/ac median" : "No sales" })));
     box.appendChild(sum);
@@ -2528,7 +2534,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
           h("b", { text: "Child parcels of at least " + res.childAc + " ac: " + simTxt + "." }),
           h("div", { text: (res.ask ? "Multiple at asking " + sm.multMed.toFixed(2) + "x · Profit " + kM(sm.netMed - res.ask) + " · " : "") +
             "Net resale " + kM(sm.netMed) + " · Offer at " + res.mult + "x " + kM(sm.netMed / res.mult) +
-            (sm.sell && sm.sell.lo != null ? " · " + sellTxt(sm.sell) + " to sell out" : "") + " · Needs about " + simFt.toLocaleString("en-US") + " ft of frontage." }),
+            (sm.sell && sm.sell.all != null ? " · " + sellTxt(sm.sell) + " to sell all" : "") + " · Needs about " + simFt.toLocaleString("en-US") + " ft of frontage." }),
           h("div", { className: "small", style: "opacity:.75", text: "Ranges (25th to 75th): net resale " + kM(sm.netLow) + " to " + kM(sm.netHigh) + ", offer " + kM(sm.netLow / res.mult) + " to " + kM(sm.netHigh / res.mult) + (res.ask ? ", profit " + kM(sm.netLow - res.ask) + " to " + kM(sm.netHigh - res.ask) : "") + "." }),
           sm.slow ? h("div", { className: "small", text: "Slower than the " + st.maxMonths + "-month sell-out cap." }) : null,
           h("div", { className: "row", style: "margin-top:6px" }, h("button", { className: "btn sm", type: "button", onclick: function () { useExit(d, sm); }, text: "Use this in Your review" }))));
@@ -2552,7 +2558,8 @@ input[type=file]{font-size:12.5px;max-width:100%}
       var gray = function (a, b) { return h("div", { className: "sub", text: kM(a) + " to " + kM(b) }); };
       tb.appendChild(h("tr", { className: x === best ? "best" : isSim(x) ? "sim" : "" },
         h("td", null, h("b", { text: x.kind === "whole" ? "Sell whole" : x.N + " lots" }), x.kind === "whole" ? null : " x " + x.L.toFixed(x.L < 10 ? 1 : 0) + " ac",
-          h("div", { className: "sub", title: x.sell ? sellHow(x.sell) : "", text: sellTxt(x.sell) ? sellTxt(x.sell) + " to sell" : "" }),
+          h("div", { className: "sub", title: x.sell ? sellHow(x.sell) : "", text: sellTxt(x.sell) ? sellTxt(x.sell) + (x.kind === "whole" || x.sell.all == null ? "" : " to sell all") : "" }),
+          sellSteps(x) ? h("div", { className: "sub", text: sellSteps(x) }) : null,
           isSim(x) ? h("div", { className: "sub", style: "color:var(--gold-ink);font-weight:600", text: "Your child parcel size" }) : null,
           flags.length ? h("div", { className: "sub neg", text: flags.join(", ") }) : null),
         h("td", { className: "r", title: x.d.n + " sales, " + String(x.d.label).replace("\u2013", " to ") }, h("b", { text: kM(x.d.med) }), h("div", { className: "sub", text: kM(x.d.p25) + " to " + kM(x.d.p75) })),
@@ -2575,8 +2582,8 @@ input[type=file]{font-size:12.5px;max-width:100%}
       "Lot $/ac: county lot sales in the last 12 months near that lot size (widened until there are at least 8 sales). Bold is the median sale; gray is the middle half of sales, from the 25th percentile (cheaper sales) to the 75th (pricier sales). ",
       "Net resale = lots x lot acres x lot $/ac, less your " + st.discPct + "% discount and " + st.costPct + "% costs. Offer = net resale divided by " + res.mult + ". Profit = net resale minus " + (res.ask ? "the asking price" : "the offer") + ". ",
       "Each bold number uses the median $/ac; the gray range uses the 25th and 75th. The pick is the fewest lots that reach " + res.mult + "x at the asking price. Use copies the offer (25th to median) and lot count into Your review. ",
-      "Time to sell = (competing listings + your lots) divided by sales a month, for land within " + Math.round(CRM.engine.spread * 100) + "% of the lot size over the last 12 months. ",
-      row.fresh_share != null ? "Competing listings leaves out stale ones" + (row.stale_cutoff_days ? " (listed over " + row.stale_cutoff_days + " days)" : "") + ". " : d.county + " County hasn't been refreshed in the CRM since stale listings were split out, so every listing counts as competing. ",
+      "Time to sell all is the months until the last lot sells, on the CRM's Expected time to sell method. ",
+      row.fresh_share == null ? d.county + " County hasn't been refreshed in the CRM since stale listings were split out, so every listing counts as competition and times run long. " : "",
       "All of this math is read live from the CRM's Markets tab."));
     return box;
   }
