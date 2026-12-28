@@ -109,3 +109,7 @@ Once this site is live, tell Claude to "switch Subdivide Finder to Supabase". Th
 - **Connect Gmail says Gmail isn't set up**: the `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` secrets are missing (step 4.6). **Google says redirect_uri_mismatch**: the redirect URI in step 4.5 doesn't match exactly.
 - **Blank page after sign-in**: open the browser console (Cmd + Option + J) and check for a red error, usually a typo in `config.js`.
 - **Sent emails** appear in your Gmail Sent folder, threaded with the agent's emails. The signature comes from `SIGNATURE_TEXT` in `config.js`, because Gmail's API doesn't add your Gmail signature.
+
+## The exit calculator uses the CRM's code
+
+`site/crm-calc.js` reads the Markets functions (`mkCalcRows`, `mkPpaNear`, `mkVelocity`, `mkVelCfg`) out of the live CRM page (team.utopiancapitalinvest.com) each time the site opens. There is no copy of the math here: change it in the CRM and this site follows. If one of those functions is renamed or removed in the CRM, the calculator shows an error instead of old numbers; update `ROOTS` in that file.

@@ -12,6 +12,7 @@
 <script src="config.js"></script>
 <script src="sf-adapter.js"></script>
 <script src="counties.js"></script>
+<script src="crm-calc.js"></script>
 <style>
 :root{
   --bg:#F8F5EF; --surface:#FFFFFF; --surface-2:#F1EDE3;
@@ -800,9 +801,9 @@ input[type=file]{font-size:12.5px;max-width:100%}
     if (lpOnly && have != null) cons.push("Frontage is from Land Portal only: verify with the agent");
     if (g.front.l === "A" && have >= (need || 0) * 1.5 && have > 500) pros.push("Plenty of road frontage (" + Math.round(have).toLocaleString("en-US") + " ft)");
     // Resale speed
-    var mo = String(d.months || "").match(/(\d+)/), m = mo ? +mo[1] : null;
-    if (m == null) g.speed = { l: "?", w: "No sell-out estimate" };
-    else g.speed = { l: m <= 12 ? "A" : m <= 24 ? "B" : "C", w: "About " + d.months + " months to sell out" + (d.splitLots ? " (" + (d.splitLots === 1 ? "sold whole" : d.splitLots + " lots") + ")" : "") };
+    var so = sellOutOf(d), m = so.m;
+    if (m == null) g.speed = { l: "?", w: so.noSales ? "No sales near this lot size in 12 months" : "No sell-out estimate" };
+    else g.speed = { l: m <= 12 ? "A" : m <= 24 ? "B" : "C", w: "About " + so.txt + " months to sell out" + (d.splitLots ? " (" + (d.splitLots === 1 ? "sold whole" : d.splitLots + " lots") + ")" : "") };
     // Other facts
     if (d.lpCheck && /mismatch|no match|differs/i.test(d.lpCheck)) cons.push("Land Portal parcel doesn't match the listing cleanly (" + d.lpCheck + ")");
     if (d.splitLots && d.lotSize && +d.lotSize < 10 && d.state === "TX") cons.push("Lots under 10 ac need a county plat in Texas");
@@ -1343,7 +1344,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
   var BF_FRONT = [["enough", "Has enough frontage"], ["short", "Short (needs a road)"], ["unknown", "Unknown"]];
   var BF_PRICE = [["under", "Under the offer"], ["band", "Within the band"], ["above", "Above it"], ["unknown", "No offer math yet"]];
   var BF_SELL = [["12", "12 months or less"], ["24", "12 to 24 months"], ["over", "Over 24 months"], ["unknown", "No estimate"]];
-  function sellState(d) { var mo = String(d.months || "").match(/(\d+)/); if (!mo) return "unknown"; var m = +mo[1]; return m <= 12 ? "12" : m <= 24 ? "24" : "over"; }
+  function sellState(d) { var m = sellOutOf(d).m; if (m == null) return "unknown"; return m <= 12 ? "12" : m <= 24 ? "24" : "over"; }
   function bfBlank() { return { front: [], price: [], sell: [], sort: "" }; }
   function bfLoad(id) { try { var v = JSON.parse(localStorage.getItem("sf-bf2-" + id) || "null"); if (v) { var b = bfBlank(); Object.keys(b).forEach(function (k) { if (v[k] != null) b[k] = v[k]; }); return b; } } catch (e) {} return bfBlank(); }
   function bfSave(id, f) { try { localStorage.setItem("sf-bf2-" + id, JSON.stringify(f)); } catch (e) {} }
@@ -2012,7 +2013,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
       fig("Asking vs 2x high", d.askVsHigh != null ? (d.askVsHigh > 0 ? pct(d.askVsHigh) + " above" : pct(-d.askVsHigh) + " below") + (d.dealClass ? " · " + d.dealClass : "") : (d.dealClass || "")),
       fig("Split used", d.splitLots ? (d.splitLots === 1 ? "Sell whole" : d.splitLots + " lots of ~" + d.lotSize + " ac") : ""),
       fig("Multiple at asking", d.crmLow ? d.crmLow + "x to " + d.crmHigh + "x" : ""),
-      fig("Months to sell out", d.months || ""),
+      fig("Months to sell out", sellOutOf(d).txt),
       fig("Resale value (CRM)", money(d.crmValue)),
       fig("Frontage needed", d.frontageNeeded ? Number(d.frontageNeeded).toLocaleString("en-US") + " ft" : ""),
       fig("Frontage listed", d.frontageListed || ""),
@@ -2400,11 +2401,10 @@ input[type=file]{font-size:12.5px;max-width:100%}
 
 
   // ---------- Exit scenarios: the Utopian CRM subdivide calculator, per property ----------
-  // Same math as the CRM Markets tab (mkCalcRows): county lot sales by size (market_counties.ppa/bins),
-  // split options from 2 lots up to Max lots, net resale after discount and costs, offer at the target multiple.
-  var MK_EDGES = [0, 1, 2, 3, 5, 7.5, 10, 15, 20, 30, 40, 50, 75, 100, 150, 250];
-  var MK_CALC_SIZES = [1, 2, 3, 4, 5, 7.5, 10, 15, 20, 25, 30, 40, 50, 75, 100];
-  var MK_CALC_MIN_N = 8;
+  // All of the math is the CRM's own code, read live from the CRM by crm-calc.js. Don't add formulas here:
+  // change them in the CRM's Markets tab and this page follows.
+  var CRM = window.SF_CRM;
+  CRM.load(function () { render(); });
   S.mk = {};
   function dealFips(d) {
     var st = window.SF_COUNTIES && window.SF_COUNTIES[d.state || ""];
@@ -2416,83 +2416,28 @@ input[type=file]{font-size:12.5px;max-width:100%}
   function loadMk(fips) {
     if (!fips || S.mk[fips] !== undefined || !window.SF || !window.SF.sb) return;
     S.mk[fips] = "loading";
-    window.SF.sb.from("market_counties").select("ppa,bins,ppa_at").eq("fips", fips).maybeSingle().then(function (r) {
-      S.mk[fips] = (r && !r.error && r.data && r.data.ppa) ? r.data : null; render();
-    }, function () { S.mk[fips] = null; render(); });
+    mkQueue.push(fips);
+    if (mkQueue.length === 1) setTimeout(flushMk, 0);
   }
-  function mkPpaDist(p, i0, i1) {
-    var e = p.e, grid = p.s12 || [], counts = e.map(function () { return 0; });
-    for (var i = i0; i <= i1; i++) (grid[i] || []).forEach(function (v, b) { counts[b] += v; });
-    var n = counts.reduce(function (a, b) { return a + b; }, 0);
-    if (!n) return { n: 0 };
-    var hiOf = function (b) { return b + 1 < e.length ? e[b + 1] : e[b] * 1.5; };
-    var q = function (f) { var cum = 0; for (var b = 0; b < counts.length; b++) { if (cum + counts[b] >= n * f) return e[b] + (counts[b] ? (n * f - cum) / counts[b] : 0) * (hiOf(b) - e[b]); cum += counts[b]; } return e[e.length - 1]; };
-    var mid = function (b) { return (e[b] + hiOf(b)) / 2; };
-    var mean = counts.reduce(function (a, c, b) { return a + c * mid(b); }, 0) / n;
-    var sd = Math.sqrt(counts.reduce(function (a, c, b) { return a + c * Math.pow(mid(b) - mean, 2); }, 0) / n);
-    return { n: n, p25: q(0.25), med: q(0.5), p75: q(0.75), mean: mean, sd: sd };
+  // One request for every county asked for in this pass. The whole row, so a stat the CRM starts using is already here.
+  var mkQueue = [];
+  function flushMk() {
+    var ask = mkQueue; mkQueue = [];
+    var done = function (rows) { ask.forEach(function (f) { S.mk[f] = null; }); (rows || []).forEach(function (r) { S.mk[r.fips] = r; }); render(); };
+    window.SF.sb.from("market_counties").select("*").in("fips", ask).then(function (r) { done(r && !r.error ? r.data : null); }, function () { done(null); });
   }
-  function mkPpaNear(p, acres) {
-    var i = 0; while (i + 1 < MK_EDGES.length && acres >= MK_EDGES[i + 1]) i++;
-    var lo = Math.max(1, i), hi = Math.max(1, i), d = mkPpaDist(p, lo, hi);
-    while (d.n < MK_CALC_MIN_N && (lo > 1 || hi < MK_EDGES.length - 1)) {
-      if (lo > 1 && (hi >= MK_EDGES.length - 1 || (hi - i) >= (i - lo))) lo--; else hi++;
-      d = mkPpaDist(p, lo, hi);
-    }
-    var hiEdge = hi + 1 < MK_EDGES.length ? MK_EDGES[hi + 1] : null;
-    d.lo = lo; d.hi = hi; d.label = hiEdge == null ? MK_EDGES[lo] + "+ ac" : MK_EDGES[lo] + " to " + hiEdge + " ac";
-    return d;
-  }
-  function mkCalcRows(row, cfg) {
-    var p = row.ppa, A = +cfg.acres;
-    if (!p || !p.e || !(A > 0)) return null;
-    var ask = +cfg.ask > 0 ? +cfg.ask : 0, disc = (cfg.discPct || 0) / 100, cost = (cfg.costPct || 0) / 100, mult = cfg.mult || 2;
-    var whole = mkPpaNear(p, A), wholeVal = whole.n ? A * whole.med * (1 - disc) : null;
-    var bins = row.bins, seen = {}, rows = [];
-    var sellOf = function (d, N) {
-      if (!bins || !bins.a) return null;
-      var sum = function (k) { return (bins[k] || []).slice(d.lo, d.hi + 1).reduce(function (a, b) { return a + (+b || 0); }, 0); };
-      var active = sum("a"), r6 = sum("s6") / 6, r12 = sum("s12") / 12;
-      var mos = [r6, r12].filter(function (x) { return x > 0; }).map(function (x) { return (active + N) / x; });
-      return { active: active, r6: r6, r12: r12, lo: mos.length ? Math.min.apply(null, mos) : null, hi: mos.length ? Math.max.apply(null, mos) : null };
-    };
-    var mk = function (N, L, d, kind) {
-      var net = function (ppa) { return N * L * ppa * (1 - disc) * (1 - cost); };
-      var o = { kind: kind, N: N, L: L, d: d, sell: sellOf(d, kind === "whole" ? 0 : N),
-        netLow: net(d.p25), netMed: net(d.med), netHigh: net(d.p75),
-        offerLow: net(d.p25) / mult, offerHigh: net(d.med) / mult, cv: d.med ? d.sd / d.med : 0 };
-      o.capped = kind !== "whole" && wholeVal != null && o.offerHigh > wholeVal;
-      o.multLow = ask ? o.netLow / ask : null; o.multMed = ask ? o.netMed / ask : null;
-      return o;
-    };
-    // Every lot count from 2 up to the cap, fewest lots first. The cap is a plain max lots (the property calculator);
-    // without one it falls back to max lots per 10 acres scaled to the tract (the search filter).
-    var per10 = +cfg.maxLotsPer10 > 0 ? +cfg.maxLotsPer10 : 4;
-    var nMax = +cfg.maxLots > 0 ? Math.max(2, Math.floor(+cfg.maxLots + 1e-9)) : Math.max(2, Math.floor(A * per10 / 10 + 1e-9));
-    for (var N = 2; N <= nMax; N++) {
-      var L = A / N, d = mkPpaNear(p, L);
-      if (!d.n) continue;
-      var o = mk(N, L, d, "split");
-      o.slow = !!(cfg.maxMonths && o.sell && o.sell.lo != null && o.sell.lo > cfg.maxMonths);
-      rows.push(o);
-    }
-    var wholeRow = whole.n ? mk(1, A, whole, "whole") : null;
-    // Pick the fewest lots that reach the target multiple at the price. If none does, the lot count with the best multiple.
-    var best = null, reached = false;
-    if (ask) {
-      if (wholeRow && wholeRow.multMed >= mult) { best = wholeRow; reached = true; }
-      for (var i = 0; !best && i < rows.length; i++) if (rows[i].multMed >= mult) { best = rows[i]; reached = true; }
-      if (!best) rows.forEach(function (x) { if (!best || x.multMed > best.multMed) best = x; });
-    } else rows.forEach(function (x) { if (!best || x.offerHigh > best.offerHigh) best = x; });
-    if (!best) best = wholeRow;
-    // Child parcel simulator (Dec 14): split into as many lots as fit at the chosen size or bigger, ignoring max lots,
-    // e.g. to match a state exemption. Same math as every other row.
-    var sim = null, ca = +cfg.childAc;
-    if (ca > 0 && ca <= A) {
-      var sN = Math.max(1, Math.floor(A / ca + 1e-9)), sL = A / sN, sd = sN === 1 ? whole : mkPpaNear(p, sL);
-      if (sd.n) { sim = mk(sN, sL, sd, sN === 1 ? "whole" : "split"); sim.slow = !!(cfg.maxMonths && sim.sell && sim.sell.lo != null && sim.sell.lo > cfg.maxMonths); }
-    }
-    return { A: A, ask: ask, whole: whole, wholeVal: wholeVal, rows: rows, wholeRow: wholeRow, mult: mult, best: best, reached: reached, nMax: nMax, per10: per10, sim: sim, childAc: ca > 0 ? ca : null };
+  // Months to sell out a deal's saved split, on the CRM's current method. Until the CRM code and county are loaded
+  // (or if they can't be), it is the figure saved when the deal was screened.
+  function sellOutOf(d) {
+    var saved = String(d.months || "").match(/(\d+)/), out = { m: saved ? +saved[1] : null, txt: d.months ? String(d.months) : "", live: false };
+    var lots = +d.splitLots, fips = lots > 0 && +d.acres > 0 ? dealFips(d) : null;
+    if (!fips) return out;
+    loadMk(fips);
+    var row = S.mk[fips];
+    if (CRM.state !== "ready" || !row || row === "loading") return out;
+    var x = CRM.engine.sellOut(row, d.acres / lots, lots);
+    if (!x) return out;
+    return { m: x.months, txt: x.months == null ? "" : moTxt(x.months), live: true, noSales: x.months == null };
   }
   function calcCfg(d, r) {
     var c = (r && r.criteria) || ((S.settings.criteria || {}).criteria) || {};
@@ -2512,6 +2457,11 @@ input[type=file]{font-size:12.5px;max-width:100%}
     if (!t) return "";
     if (t.lo == null) return "No sales";
     return (moTxt(t.lo) === moTxt(t.hi) ? moTxt(t.lo) : moTxt(t.lo) + " to " + moTxt(t.hi)) + " mo";
+  }
+  // Where a time to sell comes from, in the CRM's terms.
+  function sellHow(t) {
+    var v = t.v, r1 = function (x) { return (Math.round(x * 10) / 10).toLocaleString("en-US"); };
+    return r1(v.competing) + " competing listing" + (r1(v.competing) === "1" ? "" : "s") + (t.lots ? " + " + t.lots + " lots" : "") + ", " + r1(v.rate) + " sold a month";
   }
   function exitCalcBox(d, r) {
     var fips = dealFips(d), key = "calc-" + d.id;
@@ -2537,8 +2487,14 @@ input[type=file]{font-size:12.5px;max-width:100%}
     loadMk(fips);
     var row = S.mk[fips];
     if (row === "loading" || row === undefined) { box.appendChild(h("p", { className: "small muted", text: "Loading " + d.county + " County lot sales…" })); return box; }
-    if (!row) { box.appendChild(h("p", { className: "small muted", text: "No lot sales pulled for " + d.county + " County yet. Pull price per acre for it on the CRM Markets tab, then reopen this property." })); return box; }
-    var res = mkCalcRows(row, { acres: +st.acres, ask: +st.ask, discPct: +st.discPct, costPct: +st.costPct, mult: +st.mult || 2, maxLots: +st.maxLots || 0, maxMonths: +st.maxMonths || 36, childAc: +st.childAc || 0 });
+    if (!row || !row.ppa) { box.appendChild(h("p", { className: "small muted", text: "No lot sales pulled for " + d.county + " County yet. Pull price per acre for it on the CRM Markets tab, then reopen this property." })); return box; }
+    if (CRM.state !== "ready") {
+      if (CRM.state !== "error") { box.appendChild(h("p", { className: "small muted", text: "Reading the calculator from the CRM…" })); return box; }
+      box.appendChild(h("p", { className: "small neg", text: "Couldn't use the CRM's calculator (" + CRM.error + "), so nothing is calculated here. Saved numbers on the deal are unchanged." }));
+      box.appendChild(h("button", { className: "btn sm", type: "button", onclick: function () { CRM.load(function () { render(); }); render(); }, text: "Try again" }));
+      return box;
+    }
+    var res = CRM.engine.calc(row, { acres: +st.acres, ask: +st.ask, discPct: +st.discPct, costPct: +st.costPct, mult: +st.mult || 2, maxLots: +st.maxLots || 0, maxMonths: +st.maxMonths || 36, childAc: +st.childAc || 0 });
     if (!res) { box.appendChild(h("p", { className: "small muted", text: "Enter the tract acres and press Calculate." })); return box; }
     if (!res.rows.length && !res.wholeRow) { box.appendChild(h("p", { className: "small muted", text: "No split options for " + res.A + " acres with a max of " + res.nMax + " lots." })); return box; }
     var best = res.best;
@@ -2557,7 +2513,8 @@ input[type=file]{font-size:12.5px;max-width:100%}
     else sum.appendChild(h("div", null, h("span", { text: "Offer range at " + res.mult + "x" }), h("b", { text: money(best.offerLow) + " to " + money(best.offerHigh) }),
       h("small", { text: "Profit " + kM(best.netMed - best.offerHigh) + " to " + kM(best.netMed - best.offerLow) })));
     sum.appendChild(h("div", null, h("span", { text: "Net resale, " + (best.kind === "whole" ? "sold whole" : best.N + " lots") }), h("b", { text: money(best.netMed) }),
-      h("small", { className: "muted", text: "Range " + kM(best.netLow) + " to " + kM(best.netHigh) + " (25th to 75th)" }), h("small", { text: best.sell && best.sell.lo != null ? sellTxt(best.sell) + " to sell out" : "" })));
+      h("small", { className: "muted", text: "Range " + kM(best.netLow) + " to " + kM(best.netHigh) + " (25th to 75th)" }), h("small", { text: best.sell && best.sell.lo != null ? sellTxt(best.sell) + " to sell out" : "" }),
+      best.sell ? h("small", { className: "muted", text: sellHow(best.sell) }) : null));
     sum.appendChild(h("div", null, h("span", { text: "Tract sold whole today" }), h("b", { text: res.wholeVal != null ? "about " + money(res.wholeVal) : "—" }), h("small", { text: res.whole.n ? kM(res.whole.med) + "/ac median" : "No sales" })));
     box.appendChild(sum);
     if (res.childAc) {
@@ -2586,7 +2543,7 @@ input[type=file]{font-size:12.5px;max-width:100%}
     all.forEach(function (x) {
       var flags = [];
       if (x.capped) flags.push(x.offerLow > res.wholeVal ? "above market value" : "top end above market");
-      if (x.d.n < MK_CALC_MIN_N) flags.push("thin data");
+      if (x.d.n < CRM.engine.minN) flags.push("thin data");
       if (x.cv > 0.6) flags.push("wide spread");
       if (x.slow) flags.push("slower than " + st.maxMonths + " mo");
       // Every money column: the bold number uses the median lot price; gray underneath is the 25th to 75th percentile range.
@@ -2595,10 +2552,10 @@ input[type=file]{font-size:12.5px;max-width:100%}
       var gray = function (a, b) { return h("div", { className: "sub", text: kM(a) + " to " + kM(b) }); };
       tb.appendChild(h("tr", { className: x === best ? "best" : isSim(x) ? "sim" : "" },
         h("td", null, h("b", { text: x.kind === "whole" ? "Sell whole" : x.N + " lots" }), x.kind === "whole" ? null : " x " + x.L.toFixed(x.L < 10 ? 1 : 0) + " ac",
-          h("div", { className: "sub", text: sellTxt(x.sell) ? sellTxt(x.sell) + " to sell" : "" }),
+          h("div", { className: "sub", title: x.sell ? sellHow(x.sell) : "", text: sellTxt(x.sell) ? sellTxt(x.sell) + " to sell" : "" }),
           isSim(x) ? h("div", { className: "sub", style: "color:var(--gold-ink);font-weight:600", text: "Your child parcel size" }) : null,
           flags.length ? h("div", { className: "sub neg", text: flags.join(", ") }) : null),
-        h("td", { className: "r", title: x.d.n + " sales, " + x.d.label }, h("b", { text: kM(x.d.med) }), h("div", { className: "sub", text: kM(x.d.p25) + " to " + kM(x.d.p75) })),
+        h("td", { className: "r", title: x.d.n + " sales, " + String(x.d.label).replace("\u2013", " to ") }, h("b", { text: kM(x.d.med) }), h("div", { className: "sub", text: kM(x.d.p25) + " to " + kM(x.d.p75) })),
         h("td", { className: "r" }, h("b", { text: kM(x.netMed) }), gray(x.netLow, x.netHigh)),
         h("td", { className: "r" }, h("b", { text: kM(offMed) }), gray(offLo, offHi),
           res.ask ? h("div", { className: "sub" + (x.multMed < res.mult ? " neg" : ""), text: x.multMed.toFixed(2) + "x at asking" }) : null),
@@ -2617,7 +2574,10 @@ input[type=file]{font-size:12.5px;max-width:100%}
       h("b", { text: "How each column is made. " }),
       "Lot $/ac: county lot sales in the last 12 months near that lot size (widened until there are at least 8 sales). Bold is the median sale; gray is the middle half of sales, from the 25th percentile (cheaper sales) to the 75th (pricier sales). ",
       "Net resale = lots x lot acres x lot $/ac, less your " + st.discPct + "% discount and " + st.costPct + "% costs. Offer = net resale divided by " + res.mult + ". Profit = net resale minus " + (res.ask ? "the asking price" : "the offer") + ". ",
-      "Each bold number uses the median $/ac; the gray range uses the 25th and 75th. The pick is the fewest lots that reach " + res.mult + "x at the asking price. Use copies the offer (25th to median) and lot count into Your review."));
+      "Each bold number uses the median $/ac; the gray range uses the 25th and 75th. The pick is the fewest lots that reach " + res.mult + "x at the asking price. Use copies the offer (25th to median) and lot count into Your review. ",
+      "Time to sell = (competing listings + your lots) divided by sales a month, for land within " + Math.round(CRM.engine.spread * 100) + "% of the lot size over the last 12 months. ",
+      row.fresh_share != null ? "Competing listings leaves out stale ones" + (row.stale_cutoff_days ? " (listed over " + row.stale_cutoff_days + " days)" : "") + ". " : d.county + " County hasn't been refreshed in the CRM since stale listings were split out, so every listing counts as competing. ",
+      "All of this math is read live from the CRM's Markets tab."));
     return box;
   }
   function runCalc(d, st, key) {
